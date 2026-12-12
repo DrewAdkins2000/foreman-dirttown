@@ -326,7 +326,11 @@ void SpawnerNoteData(const std::string& rel, const void* out) {
     bool driven = has("[drive]") || has("[cab]") || has("[[seat]]") || has("[[engine]]") || has("[[driver]]") || has("[engine]") ||
                   has("[[wheel_drive]]");
     // <class>_rig.toml: the tracks, hoses and cylinders of a machine's animation, nothing to spawn
-    bool rig = has("[path]") && !has("[body]") && !has("[mesh]") && !has("[frame]");
+    // (public 0.2.0 rigs have [path]; staging2 3c3449b46d64 rewrote them as [[posed]] [[road_wheel]] [[beam]] [[pinned_ram]] [[chain]])
+    bool bodyless = !has("[body]") && !has("[mesh]") && !has("[frame]");
+    bool rigName = name.size() > 4 && name.compare(name.size() - 4, 4, "_rig") == 0;
+    bool rig = bodyless && (rigName || has("[path]") || has("[[posed]]") || has("[[pinned_ram]]") || has("[[beam]]") ||
+                            has("[[chain]]") || has("[[road_wheel]]") || has("[[rigid_axle]]"));
     bool eye = false;
     for (auto& line : dtmm::Split(text, '\n')) { std::string t = dtmm::Trim(line); if (t.rfind("eye", 0) == 0 && t.find('=') != std::string::npos && dtmm::Trim(t.substr(3, t.find('=') - 3)).empty()) { eye = true; break; } }
     bool rolls = has("[wheels]") || has("[[axle]]") || has("[[bogie]]");
