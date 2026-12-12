@@ -125,6 +125,12 @@ void Manager::periodic() {
         }
         watchDownloads();
         if (primary_ && NowUnix() - lastCheckIn_ >= 60) { lastCheckIn_ = NowUnix(); post(2, [this] { checkIn(); }); }
+        // the update guard: 20 s after start, then every 5 minutes (a Steam update can land while Foreman runs)
+        if (primary_ && host_ != Host::Applier &&
+            (lastGuardCheck_ == 0 ? NowUnix() - startedAt_ >= 20 : NowUnix() - lastGuardCheck_ >= 300)) {
+            lastGuardCheck_ = NowUnix();
+            post(0, [this] { checkGuard(); });
+        }
         // Foreman's own update: 2 minutes after start, then every 6 hours
         if (primary_ && host_ != Host::Applier && GetSettings().updateForeman &&
             (lastSelfCheck_ == 0 ? NowUnix() - startedAt_ >= 120 : NowUnix() - lastSelfCheck_ >= 6 * 3600)) {
@@ -164,6 +170,8 @@ void Manager::loadSettings() {
         s.installId = j["installId"].str();
         s.updateForeman = j["updateForeman"].boolean(true);
         s.foremanUpdateLaunched = j["foremanUpdateLaunched"].str();
+        s.knownGameBuild = j["knownGameBuild"].str();
+        s.guardEnabled = j["guardEnabled"].boolean(true);
         for (auto& x : j["dismissedMessages"].items()) s.dismissedMessages.push_back(x.i32());
         for (auto& x : j["shownMessages"].items()) s.shownMessages.push_back(x.i32());
     }
@@ -189,6 +197,8 @@ void Manager::saveSettings() {
     j.set("installId", s.installId);
     j.set("updateForeman", s.updateForeman);
     j.set("foremanUpdateLaunched", s.foremanUpdateLaunched);
+    j.set("knownGameBuild", s.knownGameBuild);
+    j.set("guardEnabled", s.guardEnabled);
     Json dm = Json::array(), sm = Json::array();
     for (int id : s.dismissedMessages) dm.push(id);
     for (int id : s.shownMessages) sm.push(id);
@@ -1283,8 +1293,15 @@ void Manager::checkIn() {
         o.set("name", m.displayName());
         if (!m.version.empty()) o.set("version", m.version);
         if (m.linked && m.nexus.modId) o.set("nexusId", m.nexus.modId);
+        // whether it loaded at the last game start, and on which build (for "how mods do on each game version")
+        std::string status = m.logLevel == 1 ? "ok" : m.logLevel == 3 ? "fail" : "";
+        if (!status.empty() && li.gameBuild.size() == 12) {
+            o.set("status", status);
+            o.set("build", li.gameBuild);
+            if (status == "fail") o.set("reason", m.logStatus.substr(0, 120));
+        }
         mods.push(o);
-        sig += m.folder + "@" + m.version + ";";
+        sig += m.folder + "@" + m.version + ":" + status + ";";
     }
     if (sig != lastModsSig_ || NowUnix() - lastModsSent_ >= 3600) b.set("mods", mods);
     Json ev = Json::array();

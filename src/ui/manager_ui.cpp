@@ -280,6 +280,9 @@ struct UiState {
     char linkId[32] = {};
     char gameDir[512] = {};
     int installedFilter = 0;        // 0 all, 1 updates, 2 problems, 3 off
+    bool shareOpen = false, useOpen = false, guardOpen = false;   // the share-code and update-guard windows
+    char packCode[24] = {}, packTitle[64] = {};
+    bool packWithSettings = false, packInstall = true, packUpdate = true, packOff = false, packSettings = true;
     std::string confirmUninstall;
     std::map<std::string, std::string> iniEdits;   // "folder\x01key" -> value being edited
     std::string iniFolder;
@@ -1028,9 +1031,183 @@ void DrawInstalledDetail(const ModEntry& m) {
     ImGui::Dummy(ImVec2(1, 12 * k));
 }
 
+// ---- share codes
+void DrawShareWindows() {
+    Manager& M = Manager::Get();
+    float k = K();
+    ImGuiWindowFlags fl = ImGuiWindowFlags_NoResize | ImGuiWindowFlags_NoTitleBar | ImGuiWindowFlags_NoSavedSettings;
+    PackState p = M.Pack();
+
+    if (S.shareOpen) ImGui::OpenPopup("Share my mods");
+    ImGui::SetNextWindowSize(ImVec2(520 * k, 0));
+    if (ImGui::BeginPopupModal("Share my mods", nullptr, fl)) {
+        { Font f(FK(), 18.0f); ImGui::TextUnformatted("SHARE MY MODS"); }
+        Font base(FR(), 15.0f);
+        if (p.state == "idle" || p.state == "failed") {
+            Wrapped("A share code lists the mods you have switched on (with their Nexus pages and versions). A friend types it in "
+                    "Foreman and gets the same setup. Mods not on Nexus are listed by name only.");
+            ImGui::Dummy(ImVec2(1, 4 * k));
+            ImGui::SetNextItemWidth(-1);
+            ImGui::InputTextWithHint("##ptitle", "A name for it (optional), e.g. \"Quarry crew\"", S.packTitle, sizeof S.packTitle);
+            ImGui::Checkbox("Include my settings for these mods (keys and options)", &S.packWithSettings);
+            if (p.state == "failed") ColoredWrapped(kRed, p.error);
+            ImGui::Dummy(ImVec2(1, 6 * k));
+            if (Btn("MAKE THE CODE", Primary, ImVec2(160 * k, 0))) M.CreatePack(S.packWithSettings, Trim(S.packTitle));
+            ImGui::SameLine();
+            if (Btn("CANCEL", Normal, ImVec2(110 * k, 0))) { S.shareOpen = false; M.ClosePack(); ImGui::CloseCurrentPopup(); }
+        } else if (p.state == "creating") {
+            Spinner(9 * k); ImGui::SameLine(); Colored(kMuted, "Making the code...");
+        } else {
+            Wrapped("Your share code:");
+            { Font f(FK(), 34.0f); Colored(kInk, p.code.c_str()); }
+            std::string link = "https://finepointinteractive.com/projects/dirttown/foreman/pack/?c=" + p.code.substr(3);
+            if (Btn("COPY THE CODE", Primary)) ImGui::SetClipboardText(p.code.c_str());
+            ImGui::SameLine();
+            if (Btn("COPY A LINK")) ImGui::SetClipboardText(link.c_str());
+            ImGui::SameLine();
+            if (Btn("OPEN THE PAGE", Subtle)) OpenUrl(link);
+            ColoredWrapped(kMuted, "Anyone with the code can see the list. Post the link in Discord: the page shows the mods and how to use the code.");
+            ImGui::Dummy(ImVec2(1, 6 * k));
+            if (Btn("DONE", Normal, ImVec2(110 * k, 0))) { S.shareOpen = false; M.ClosePack(); ImGui::CloseCurrentPopup(); }
+        }
+        ImGui::EndPopup();
+    }
+
+    if (S.useOpen) ImGui::OpenPopup("Use a share code");
+    ImGui::SetNextWindowSize(ImVec2(640 * k, 0));
+    if (ImGui::BeginPopupModal("Use a share code", nullptr, fl)) {
+        { Font f(FK(), 18.0f); ImGui::TextUnformatted("USE A SHARE CODE"); }
+        Font base(FR(), 15.0f);
+        bool ready = p.state == "ready" || p.state == "applying" || p.state == "applied";
+        if (!ready) {
+            ImGui::SetNextItemWidth(220 * k);
+            bool enter = ImGui::InputTextWithHint("##pcode", "FM-XXXXXX", S.packCode, sizeof S.packCode, ImGuiInputTextFlags_EnterReturnsTrue | ImGuiInputTextFlags_CharsUppercase);
+            ImGui::SameLine();
+            if ((Btn("LOOK IT UP", Primary) || enter) && S.packCode[0]) M.LoadPack(S.packCode);
+            if (p.state == "loading") { Spinner(9 * k); ImGui::SameLine(); Colored(kMuted, "Reading the code..."); }
+            if (p.state == "failed") ColoredWrapped(kRed, p.error);
+            ImGui::Dummy(ImVec2(1, 6 * k));
+            if (Btn("CANCEL", Normal, ImVec2(110 * k, 0))) { S.useOpen = false; M.ClosePack(); ImGui::CloseCurrentPopup(); }
+        } else {
+            int missing = 0, other = 0, off = 0, notNexus = 0, withSettings = 0;
+            for (auto& e : p.mods) {
+                missing += e.status == PackEntry::Missing; other += e.status == PackEntry::OtherVersion;
+                off += e.status == PackEntry::HaveOff; notNexus += e.status == PackEntry::NotOnNexus; withSettings += !e.settings.empty();
+            }
+            { Font f(FB(), 16.0f); Colored(kInk, (p.code + (p.title.empty() ? "" : "  " + p.title)).c_str()); }
+            Colored(kMuted, Fmt("%d mods%s", (int)p.mods.size(), p.game.empty() ? "" : (", made on Dirt Town " + p.game).c_str()).c_str());
+            ImGui::BeginChild("##plist", ImVec2(0, std::min(320 * k, (float)p.mods.size() * 30 * k + 8 * k)), ImGuiChildFlags_Borders);
+            for (auto& e : p.mods) {
+                ImU32 c = kGreen;
+                std::string what = "you have it";
+                if (e.status == PackEntry::HaveOff) { c = kAmber; what = "you have it, switched off: switches on"; }
+                if (e.status == PackEntry::OtherVersion) { c = kAmber; what = "you have " + (e.haveVersion.empty() ? std::string("another version") : e.haveVersion) + ": updates"; }
+                if (e.status == PackEntry::Missing) { c = kRed; what = "missing: installs"; }
+                if (e.status == PackEntry::NotOnNexus) { c = kMuted; what = "not on Nexus: ask whoever shared it"; }
+                { Font f(FB(), 14.5f); Colored(kInk, (e.name + (e.version.empty() ? "" : "  " + e.version)).c_str()); }
+                ImGui::SameLine(ImGui::GetContentRegionAvail().x * 0.55f);
+                Colored(c, what.c_str());
+            }
+            ImGui::EndChild();
+            if (p.state == "ready") {
+                if (missing) ImGui::Checkbox(Fmt("Install the %d missing mod%s (and what they need)", missing, missing == 1 ? "" : "s").c_str(), &S.packInstall);
+                if (other) ImGui::Checkbox(Fmt("Get the shared version of %d mod%s", other, other == 1 ? "" : "s").c_str(), &S.packUpdate);
+                if (withSettings) ImGui::Checkbox(Fmt("Use their settings for %d mod%s (yours are kept as .ini.bak)", withSettings, withSettings == 1 ? "" : "s").c_str(), &S.packSettings);
+                if (!p.extra.empty()) ImGui::Checkbox(Fmt("Switch off my %d other mod%s for an exact match", (int)p.extra.size(), p.extra.size() == 1 ? "" : "s").c_str(), &S.packOff);
+                if (notNexus) ColoredWrapped(kMuted, Fmt("%d mod%s not on Nexus: Foreman cannot get %s for you.", notNexus, notNexus == 1 ? " is" : "s are", notNexus == 1 ? "it" : "them"));
+                ColoredWrapped(kMuted, "Each download opens its Nexus page: click \"Manual download\" there and Foreman installs it.");
+                ImGui::Dummy(ImVec2(1, 6 * k));
+                bool any = (missing && S.packInstall) || (other && S.packUpdate) || off || (withSettings && S.packSettings) || (S.packOff && !p.extra.empty());
+                if (Btn("GET THIS SETUP", Primary, ImVec2(170 * k, 0), any)) M.ApplyPack(S.packInstall, S.packUpdate, S.packOff, S.packSettings);
+                ImGui::SameLine();
+            } else if (p.state == "applying") {
+                Spinner(9 * k); ImGui::SameLine(); Colored(kMuted, "Starting the downloads...");
+            } else {
+                ColoredWrapped(kGreen, "Done: follow the downloads on the Downloads tab. New mods load at the next game start.");
+                if (Btn("SHOW DOWNLOADS", Primary)) { S.tab = 2; S.useOpen = false; M.ClosePack(); ImGui::CloseCurrentPopup(); }
+                ImGui::SameLine();
+            }
+            if (Btn("CLOSE", Normal, ImVec2(110 * k, 0))) { S.useOpen = false; M.ClosePack(); ImGui::CloseCurrentPopup(); }
+        }
+        ImGui::EndPopup();
+    }
+}
+
+// ---- the update guard's list
+void DrawGuardWindow() {
+    Manager& M = Manager::Get();
+    float k = K();
+    if (S.guardOpen) ImGui::OpenPopup("Dirt Town has updated");
+    ImGui::SetNextWindowSize(ImVec2(700 * k, 0));
+    if (!ImGui::BeginPopupModal("Dirt Town has updated", nullptr, ImGuiWindowFlags_NoResize | ImGuiWindowFlags_NoTitleBar | ImGuiWindowFlags_NoSavedSettings)) return;
+    GuardState g = M.Guard();
+    { Font f(FK(), 18.0f); ImGui::TextUnformatted("DIRT TOWN HAS UPDATED"); }
+    Font base(FR(), 15.0f);
+    ColoredWrapped(kMuted, "Game version " + g.fromBuild + " is now " + g.toBuild + ". How your mods do on it: what other Foreman players' "
+                   "last starts on this version say, and what your own last start said.");
+    if (!g.error.empty()) ColoredWrapped(kAmber, g.error);
+    ImGui::BeginChild("##glist", ImVec2(0, std::min(360 * k, (float)g.rows.size() * 44 * k + 10 * k)), ImGuiChildFlags_Borders);
+    int bad = 0;
+    for (auto& r : g.rows) {
+        bad += r.suggestOff;
+        { Font f(FB(), 15.0f); Colored(r.suggestOff ? kRed : kInk, (r.name + (r.version.empty() ? "" : "  " + r.version)).c_str()); }
+        std::string others = r.ok + r.fail == 0 ? "no reports from other players yet"
+                           : Fmt("works for %d player%s, fails for %d", r.ok, r.ok == 1 ? "" : "s", r.fail) + (r.reason.empty() ? "" : " (" + r.reason + ")");
+        std::string mine = r.local.empty() ? "you have not started this version yet" : "your last start: " + r.local;
+        { Font f(FR(), 13.5f); ColoredWrapped(kMuted, others + "  ·  " + mine); }
+    }
+    ImGui::EndChild();
+    if (g.loading) { Spinner(9 * k); ImGui::SameLine(); Colored(kMuted, "Checking..."); }
+    ImGui::Dummy(ImVec2(1, 6 * k));
+    if (bad && Btn(Fmt("SWITCH OFF THE %d THAT FAIL", bad).c_str(), Primary)) {
+        M.GuardSwitchOffFailing();
+        M.DismissGuard();
+        S.guardOpen = false;
+        ImGui::CloseCurrentPopup();
+    }
+    if (bad) ImGui::SameLine();
+    if (Btn("KEEP ALL AS THEY ARE", Normal)) { M.DismissGuard(); S.guardOpen = false; ImGui::CloseCurrentPopup(); }
+    ImGui::SameLine();
+    if (Btn("CHECK AGAIN", Subtle)) M.RefreshGuard();
+    ImGui::SameLine();
+    if (Btn("CLOSE", Subtle)) { S.guardOpen = false; ImGui::CloseCurrentPopup(); }
+    ImGui::EndPopup();
+}
+
 void DrawInstalled() {
     Manager& M = Manager::Get();
     float k = K();
+    // the update guard: Dirt Town changed since the player last confirmed it
+    {
+        GuardState g = M.Guard();
+        if (g.active) {
+            int bad = 0;
+            for (auto& r : g.rows) if (r.suggestOff) bad++;
+            ImVec2 p = ImGui::GetCursorScreenPos();
+            float w = ImGui::GetContentRegionAvail().x, h = 52 * k;
+            ImDrawList* dl = ImGui::GetWindowDrawList();
+            dl->AddRectFilled(p, ImVec2(p.x + w, p.y + h), A(bad ? kRed : kAmber, 0.14f));
+            dl->AddRectFilled(p, ImVec2(p.x + 5 * k, p.y + h), bad ? kRed : kAmber);
+            ImGui::SetCursorScreenPos(ImVec2(p.x + 16 * k, p.y + 8 * k));
+            ImGui::BeginGroup();
+            { Font f(FB(), 15.5f); Colored(kInk, "Dirt Town has updated"); }
+            {
+                Font f(FR(), 14.0f);
+                std::string t = g.loading && g.rows.empty() ? "Checking how your mods do on the new version..."
+                              : bad ? Fmt("%d of your mods may not work on the new version.", bad)
+                                    : "No problems known with your mods on the new version yet.";
+                Colored(kMuted, t.c_str());
+            }
+            ImGui::EndGroup();
+            ImGui::SameLine(w - 230 * k);
+            ImGui::SetCursorPosY(ImGui::GetCursorPosY() + 2 * k);
+            if (Btn("REVIEW", bad ? Primary : Normal, ImVec2(110 * k, 0))) S.guardOpen = true;
+            ImGui::SameLine();
+            if (Btn("DISMISS", Subtle, ImVec2(100 * k, 0))) M.DismissGuard();
+            ImGui::SetCursorScreenPos(ImVec2(p.x, p.y + h + 8 * k));
+            ImGui::Dummy(ImVec2(1, 0));
+        }
+    }
     auto mods = M.Library().Mods();
     auto jobs = M.Jobs();
     int updates = 0, problems = 0, off = 0;
@@ -1067,6 +1244,12 @@ void DrawInstalled() {
         if (Btn("OPEN MODS FOLDER")) OpenFolder(M.Library().ModsDir());
         ImGui::SameLine();
         if (Btn("RESCAN")) M.Rescan();
+        ImGui::SameLine(0, 16 * k);
+        if (Btn("SHARE MY MODS")) { M.ClosePack(); S.shareOpen = true; }
+        Tooltip("Make a share code for the mods you have on, so a friend gets the same setup.");
+        ImGui::SameLine();
+        if (Btn("USE A SHARE CODE")) { M.ClosePack(); S.packCode[0] = 0; S.useOpen = true; }
+        Tooltip("Get someone's setup from their share code (FM-XXXXXX).");
         // profiles
         ImGui::SameLine(0, 16 * k);
         auto profiles = M.Library().Profiles();
@@ -1206,6 +1389,9 @@ void DrawInstalled() {
             ImGui::EndChild();
         } else S.selectedFolder.clear();
     }
+
+    DrawShareWindows();
+    DrawGuardWindow();
 
     // confirm uninstall
     if (!S.confirmUninstall.empty()) ImGui::OpenPopup("Uninstall?");
@@ -1488,6 +1674,8 @@ void DrawSettings() {
         if (ImGui::Checkbox("Ask before uninstalling", &b)) M.UpdateSettings([&](Settings& x) { x.confirmUninstall = b; });
         b = s.autoRequirements;
         if (ImGui::Checkbox("Install the mods a mod needs, automatically", &b)) M.UpdateSettings([&](Settings& x) { x.autoRequirements = b; });
+        bool gd = s.guardEnabled;
+        if (ImGui::Checkbox("After a game update, show how my mods do on the new version", &gd)) M.UpdateSettings([&](Settings& x) { x.guardEnabled = gd; });
         Tooltip("Reads the mod's requirements on Nexus, and the lines of its description that say which mods it needs.");
         b = s.notifyInGame;
         if (ImGui::Checkbox("Notes in the game about updates and installs", &b)) M.UpdateSettings([&](Settings& x) { x.notifyInGame = b; });

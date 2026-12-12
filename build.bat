@@ -23,7 +23,7 @@ set LIBS=user32.lib gdi32.lib advapi32.lib shell32.lib ole32.lib oleaut32.lib uu
 for %%d in (build\obj\core build\obj\imgui_game build\obj\imgui_desk build\obj\ui_game build\obj\ui_desk build\obj\mod build\obj\app build\out) do if not exist %%d mkdir %%d
 
 echo == core
-cl %CXXFLAGS% /c /Fobuild\obj\core\ /Fdbuild\obj\core\ src\core\util.cpp src\core\json.cpp src\core\http.cpp src\core\nexus.cpp src\core\platform.cpp src\core\modlib.cpp src\core\manager.cpp src\core\bbcode.cpp || goto :fail
+cl %CXXFLAGS% /c /Fobuild\obj\core\ /Fdbuild\obj\core\ src\core\util.cpp src\core\json.cpp src\core\http.cpp src\core\nexus.cpp src\core\platform.cpp src\core\modlib.cpp src\core\manager.cpp src\core\packs.cpp src\core\bbcode.cpp || goto :fail
 
 echo == Dear ImGui (the game's build settings)
 if not exist build\obj\imgui_game\imgui.obj (

@@ -43,6 +43,38 @@ struct Settings {
     std::vector<int> shownMessages;     // messages already announced with a note
     bool updateForeman = true;          // download Foreman's own updates from finepointinteractive.com and install them
     std::string foremanUpdateLaunched;  // the version whose update was handed to the installer (not twice)
+    std::string knownGameBuild;         // the game build the player last confirmed (the update guard compares with it)
+    bool guardEnabled = true;           // after a game update, show how the mods do on the new build
+};
+
+// A share code: someone's mod setup, as the Finepoint site keeps it (Nexus ids, files, versions; settings if shared)
+struct PackEntry {
+    std::string folder, name, version, settings;
+    int nexusId = 0, fileId = 0;
+    enum Status { Have, HaveOff, OtherVersion, Missing, NotOnNexus } status = Missing;
+    std::string haveFolder, haveVersion;   // the player's copy, when they have one
+};
+struct PackState {
+    std::string state = "idle";       // idle, creating, created, loading, ready, applying, applied, failed
+    std::string code, error, game, build, title;
+    std::vector<PackEntry> mods;
+    std::vector<std::string> extra;   // the player's mods that are on and not in the pack (folders)
+    int uses = 0;
+};
+
+// After a game update: how each mod that is on does on the new build (other Foreman players' reports + this PC)
+struct GuardRow {
+    std::string folder, name, version;
+    int ok = 0, fail = 0;             // other players on the new build
+    std::string reason;               // the most common reason it did not load for them
+    std::string local;                // "loaded", "failed: ...", "" (not started on this build yet)
+    bool suggestOff = false;
+};
+struct GuardState {
+    bool active = false, loading = false;
+    std::string fromBuild, toBuild, error;
+    std::vector<GuardRow> rows;
+    int64_t fetchedAt = 0;
 };
 
 // Foreman's own update (from finepointinteractive.com/projects/dirttown/foreman/latest.json)
@@ -186,6 +218,20 @@ public:
     void RecordEvent(const char* kind, const std::string& detail);   // mod_installed / mod_updated / mod_removed / game_started
     void SetShareUsage(bool on);
 
+    // ---- share codes (packs.cpp)
+    PackState Pack() const;
+    void CreatePack(bool withSettings, const std::string& title);
+    void LoadPack(const std::string& code);
+    void ApplyPack(bool installMissing, bool updateDifferent, bool switchOffOthers, bool applySettings);
+    void ClosePack();
+
+    // ---- the game-update guard (packs.cpp)
+    GuardState Guard() const;
+    void RefreshGuard();                             // fetch the reports again
+    int GuardSwitchOffFailing();                     // switches off the mods it suggests; returns how many
+    void DismissGuard();                             // the player saw it: this build is the known one now
+    std::string GameBuildOnDisk();                   // the build id in <game>\dirttown.exe (12 hex digits; "" unknown)
+
     // ---- images
     // Returns the decoded image when ready (and marks it used); starts a download when unknown.
     const ImageEntry* Image(const std::string& url, int maxW, int maxH);
@@ -267,6 +313,14 @@ private:
     int64_t lastSelfCheck_ = 0, startedAt_ = 0;
     std::atomic<bool> quitRequested_{false};
     void checkForemanUpdate();
+    PackState pack_;
+    GuardState guard_;
+    int64_t lastGuardCheck_ = 0;
+    std::string diskBuild_;
+    int64_t diskBuildStamp_ = 0;
+    void checkGuard();
+    void fetchGuard(const std::string& build);
+    friend struct PackOps;
 };
 
 // Rich text from Nexus' BBCode/HTML descriptions, for the UI.
