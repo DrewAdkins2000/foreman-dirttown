@@ -99,10 +99,12 @@ void FeedMouse(void* imguiContext, void* hwnd);
 // spawner.cpp
 void SetupSpawner();
 void SpawnerNoteFile(const std::string& dataPath);
+void SpawnerNoteData(const std::string& dataPath, const void* out);   // after the game read it: what kind of machine
 int SpawnerState(char* out, int n);
 int SpawnerClasses(char* out, int n);
 int SpawnerSpawn(const char* mod, const char* cls);
 int SpawnerResult(char* out, int n);
+int SpawnerSendBack(const char* mod, const char* cls);
 
 // frame (frame.cpp)
 void StartFrameHook();

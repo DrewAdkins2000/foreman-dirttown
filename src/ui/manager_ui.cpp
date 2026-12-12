@@ -1889,6 +1889,7 @@ bool DrawSpawner(const UiFonts& fonts, const UiHost& host, SpawnerView& v) {
     ImGuiIO& io = ImGui::GetIO();
     static char filter[64] = "";
     static std::string lastAsked;
+    static int tab = 0;                    // 0 vehicles, 1 attachments, 2 trailers
     ImVec2 size(std::min(620 * k, io.DisplaySize.x * 0.9f), std::min(760 * k, io.DisplaySize.y * 0.86f));
     ImGui::SetNextWindowPos(ImVec2(io.DisplaySize.x - size.x - 40 * k, io.DisplaySize.y * 0.5f), ImGuiCond_Appearing, ImVec2(0, 0.5f));
     ImGui::SetNextWindowSize(size, ImGuiCond_Appearing);
@@ -1913,10 +1914,21 @@ bool DrawSpawner(const UiFonts& fonts, const UiHost& host, SpawnerView& v) {
             ColoredWrapped(kMuted, "Load into a site, then pick a machine.");
         } else {
             ColoredWrapped(kMuted, "Spawns it beside you with the game's own delivery: it is yours and saved, like a machine from the forward station. Step out of your seat first.");
+            if (v.remove) ColoredWrapped(kMuted, "REMOVE sends one of your machines of that kind back with the game's own send back. Machines that came with the site are the site's, and the game keeps them.");
         }
         ImGui::Dummy(ImVec2(1, 4 * k));
+        {
+            static const char* kTabs[] = {"VEHICLES", "ATTACHMENTS", "TRAILERS"};
+            int count[3] = {0, 0, 0};
+            for (auto& e : v.classes) count[std::clamp(e.kind, 0, 2)]++;
+            for (int t = 0; t < 3; t++) {
+                if (t) ImGui::SameLine(0, 6 * k);
+                if (Btn(Fmt("%s (%d)##sptab%d", kTabs[t], count[t], t).c_str(), tab == t ? Primary : Normal)) tab = t;
+            }
+        }
+        ImGui::Dummy(ImVec2(1, 2 * k));
         ImGui::SetNextItemWidth(-1);
-        ImGui::InputTextWithHint("##spfilter", "Filter machines, attachments, trailers...", filter, sizeof filter);
+        ImGui::InputTextWithHint("##spfilter", tab == 0 ? "Filter vehicles..." : tab == 1 ? "Filter attachments..." : "Filter trailers...", filter, sizeof filter);
         ImGui::Dummy(ImVec2(1, 2 * k));
         float bottom = 58 * k;
         ImGui::BeginChild("##splist", ImVec2(0, ImGui::GetContentRegionAvail().y - bottom));
@@ -1924,6 +1936,7 @@ bool DrawSpawner(const UiFonts& fonts, const UiHost& host, SpawnerView& v) {
         int shown = 0;
         int section = -1;
         for (auto& e : v.classes) {
+            if (std::clamp(e.kind, 0, 2) != tab) continue;
             const std::string& c = e.cls;
             std::string name = PrettyClass(c);
             if (!f.empty() && Lower(c).find(f) == std::string::npos && Lower(name).find(f) == std::string::npos &&
@@ -1934,7 +1947,7 @@ bool DrawSpawner(const UiFonts& fonts, const UiHost& host, SpawnerView& v) {
                 section = sec;
                 ImGui::Dummy(ImVec2(1, shown ? 8 * k : 0));
                 Font fb(FB(), 13.5f);
-                Colored(kRed, sec == 0 ? "FROM MODS" : "THE GAME'S MACHINES");
+                Colored(kRed, sec == 0 ? "FROM MODS" : "THE GAME'S OWN");
                 Rule(0.6f);
             }
             shown++;
@@ -1943,22 +1956,28 @@ bool DrawSpawner(const UiFonts& fonts, const UiHost& host, SpawnerView& v) {
             { Font fb(FB(), 15.5f); ImGui::SetCursorPosY(rowY + 4 * k); Colored(kInk, name.c_str()); }
             ImGui::SameLine();
             { Font fm(FM(), 13.0f); ImGui::SetCursorPosY(rowY + 6 * k); Colored(kMuted, (e.mod.empty() ? c : e.mod).c_str()); }
-            ImGui::SameLine(ImGui::GetWindowContentRegionMax().x - 110 * k);
+            ImGui::SameLine(ImGui::GetWindowContentRegionMax().x - (v.remove ? 212 : 110) * k);
             ImGui::SetCursorPosY(rowY);
+            if (v.remove) {
+                if (Btn("REMOVE", Normal, ImVec2(96 * k, 0), v.state == 1) && v.remove(c)) lastAsked = name + ": removing";
+                Tooltip("Sends one of your " + name + " machines back (the game's own send back).");
+                ImGui::SameLine(0, 6 * k);
+            }
             if (Btn("SPAWN", Primary, ImVec2(104 * k, 0), v.state == 1) && v.spawn) {
-                if (v.spawn(c)) lastAsked = name;
+                if (v.spawn(c)) lastAsked = name + ": on its way";
             }
             ImGui::PopID();
             Rule(0.35f);
         }
         if (!shown) {
             if (v.classes.empty()) ColoredWrapped(kMuted, "The game has not loaded its machines yet: load into a site.");
-            else Colored(kMuted, "Nothing matches the filter.");
+            else if (filter[0]) Colored(kMuted, "Nothing matches the filter.");
+            else Colored(kMuted, tab == 1 ? "No attachments loaded yet." : tab == 2 ? "No trailers loaded yet." : "No vehicles loaded yet.");
         }
         ImGui::EndChild();
         Rule(0.6f);
-        std::string line = !v.result.empty() ? v.result : (!lastAsked.empty() ? lastAsked + ": on its way..." : "");
-        bool bad = line.find("not spawned") != std::string::npos || line.find("did not work") != std::string::npos;
+        std::string line = !v.result.empty() ? v.result : (!lastAsked.empty() ? lastAsked + "..." : "");
+        bool bad = line.find("not spawned") != std::string::npos || line.find("not removed") != std::string::npos || line.find("did not work") != std::string::npos;
         if (!line.empty()) ColoredWrapped(bad ? kRed : kGreen, line);
         if (ImGui::IsWindowFocused(ImGuiFocusedFlags_RootAndChildWindows) && ImGui::IsKeyPressed(ImGuiKey_Escape) && !ImGui::IsAnyItemActive()) open = false;
     }

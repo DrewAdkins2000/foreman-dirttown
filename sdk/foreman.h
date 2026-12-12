@@ -29,7 +29,7 @@
 extern "C" {
 #endif
 
-#define FM_API_VERSION 2
+#define FM_API_VERSION 3
 
 typedef enum FmEvent {
     FM_FRAME = 1,          // void (void* user): every frame, inside the game's Dear ImGui frame (main menu and sites)
@@ -93,6 +93,11 @@ typedef struct FmApi {
     int (*SpawnResult)(char* out, int n);
     // a window of this mod needs the mouse (1) or no longer (0): in a site the cursor is let go and the camera stays still
     void (*FreeMouse)(const char* mod, int on);
+
+    // ---- version 3: the game's own "send back" (the machine leaves the site, like the game's own send back)
+    // sends back one of the player's machines of that class at the site's next step; 0 when it cannot be asked now.
+    // The answer comes through SpawnResult. The game refuses machines that are not the player's ("it is the host's").
+    int (*SendBack)(const char* mod, const char* cls);
 } FmApi;
 
 typedef const FmApi* (*FmGetApiFn)(int version);

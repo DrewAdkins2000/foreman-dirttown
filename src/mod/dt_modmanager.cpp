@@ -203,8 +203,13 @@ void DrawFrame(void* ctx, void* alloc, void* freeFn, void* user, void* fr, void*
             classes.clear();
             for (auto& line : Split(all.c_str(), '\n')) {
                 if (line.empty()) continue;
-                size_t tab = line.find('\t');
-                classes.push_back({line.substr(0, tab), tab == std::string::npos ? "" : line.substr(tab + 1)});
+                auto f = Split(line.c_str(), '\t');
+                ui::SpawnerView::Entry e;
+                e.cls = f.size() > 0 ? f[0] : "";
+                e.mod = f.size() > 1 ? f[1] : "";
+                std::string kind = f.size() > 2 ? f[2] : "";
+                e.kind = kind == "attachment" ? 1 : kind == "trailer" ? 2 : 0;
+                if (!e.cls.empty()) classes.push_back(e);
             }
             classesAt = now;
         }
@@ -214,6 +219,7 @@ void DrawFrame(void* ctx, void* alloc, void* freeFn, void* user, void* fr, void*
         v.result = res;
         v.key = g_spawnerKeyName;
         v.spawn = [](const std::string& c) { return fmapi->Spawn(kMod, c.c_str()) != 0; };
+        if (fmapi->version >= 3 && fmapi->SendBack) v.remove = [](const std::string& c) { return fmapi->SendBack(kMod, c.c_str()) != 0; };
         if (!ui::DrawSpawner(fonts, host, v)) g_spawnerOpen = false;
     }
     if (open) {

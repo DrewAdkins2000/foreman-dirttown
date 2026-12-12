@@ -182,6 +182,7 @@ void InitApis() {
     g_fm.SpawnerClasses = SpawnerClasses;
     g_fm.Spawn = SpawnerSpawn;
     g_fm.SpawnResult = SpawnerResult;
+    g_fm.SendBack = SpawnerSendBack;
     g_fm.FreeMouse = FreeMouse;
 
     g_ml.version = 5;

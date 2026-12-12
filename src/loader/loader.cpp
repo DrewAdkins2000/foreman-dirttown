@@ -382,8 +382,11 @@ static uintptr_t __fastcall ReadHook(const GccString* path, void* out) {
                 uintptr_t r = g_readOrig(&s, out);
                 std::lock_guard<std::recursive_mutex> lk(Mutex());
                 if (g_readSeen.insert(rel).second) Log("override %s <- %s%s", rel.c_str(), alt.c_str(), (r & 0xff) ? "" : " (FAILED: the game's copy is used)");
-                if (r & 0xff) return r;
+                if (r & 0xff) { SpawnerNoteData(rel, out); return r; }
             }
+            uintptr_t r = g_readOrig(path, out);
+            if (r & 0xff) SpawnerNoteData(rel, out);
+            return r;
         }
     }
     return g_readOrig(path, out);

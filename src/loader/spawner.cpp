@@ -8,6 +8,11 @@
 //   Step         the site's step: the one function that calls two or more of SpawnBeside's callers
 //   the call     the place that calls Step (dirttown.exe+0x8a5021 on 0.2.0 5c25db8fe242), hooked like a mod's HookCall
 // Spawns asked for from the UI wait in a queue and run right after the site's next step, on the game's thread.
+//
+// Removing uses the game's own "send back" the same way:
+//   SendBack     the function that uses the text "send back: %s asked of the host"
+//                int SendBack(Site*, const std::string& cls, std::string* why_not)  (-1 refused, -2 asked the host)
+//                It takes the first of the player's machines of that class on the site (game or mod machine alike).
 #include "fm_internal.h"
 
 #include "../core/util.h"
@@ -33,19 +38,23 @@ struct GccStr {                       // a libstdc++ std::string, as the game's 
 
 using SpawnFn = int(__fastcall*)(void* site, const GccStr* cls, GccStr* whyNot, uint8_t flag);
 using StepFn = uintptr_t(__fastcall*)(void* site);
+using SendBackFn = int(__fastcall*)(void* site, const GccStr* cls, GccStr* whyNot);
 
 SpawnFn g_spawn = nullptr;
+SendBackFn g_sendBack = nullptr;
 StepFn g_stepOrig = nullptr;
 void* g_site = nullptr;               // the site of the last step (null: no site yet)
 int64_t g_siteTick = 0;
 std::string g_status = "not set up";  // why the spawner is off, when it is
 
 std::mutex g_mu;
-std::deque<std::string> g_queue;      // classes waiting for the next step
+struct Ask { bool remove; std::string cls; };
+std::deque<Ask> g_queue;              // spawns and send-backs waiting for the next step
 std::string g_result;                 // the last spawn's answer, for the UI
 int g_resultSerial = 0;
 std::set<std::string> g_classes;      // machines/<class>.toml the game has read
-struct ModItem { std::string id, label; };
+std::map<std::string, int> g_kinds;   // class -> 0 vehicle, 1 attachment, 2 trailer (from its file, or its mod's type)
+struct ModItem { std::string id, label; int kind = -1; };
 std::vector<ModItem> g_modItems;      // [[item]] ids of the game's own mods in the profiles
 int64_t g_modItemsAt = 0;
 
@@ -59,22 +68,26 @@ void ScanModItems() {
             std::string text;
             if (!e.is_directory(ec) || !dtmm::ReadFileText(e.path() / L"mod.toml", text)) continue;
             std::string modName, cur;
-            bool inItem = false;
-            std::vector<std::string> ids;
+            bool inItem = false, inCatalog = false;
+            std::vector<std::pair<std::string, int>> ids;
             for (auto line : dtmm::Split(dtmm::Replace(text, "\r", ""), '\n')) {
                 line = dtmm::Trim(line);
                 if (line.empty() || line[0] == '#') continue;
-                if (line[0] == '[') { inItem = line == "[[item]]"; continue; }
+                if (line[0] == '[') { inItem = line == "[[item]]" || line == "[[catalog]]"; inCatalog = line == "[[catalog]]"; continue; }
                 size_t eq = line.find('=');
                 if (eq == std::string::npos) continue;
                 std::string key = dtmm::Trim(line.substr(0, eq)), val = dtmm::Trim(line.substr(eq + 1));
                 if (val.size() >= 2 && val.front() == '"') val = val.substr(1, val.find('"', 1) - 1);
                 if (!inItem && key == "name") modName = val;
-                if (inItem && key == "id" && !val.empty()) ids.push_back(val);
+                if (inItem && (key == "id" || (inCatalog && key == "name")) && !val.empty()) ids.push_back({val, -1});
+                if (inItem && (key == "type" || key == "kind") && !ids.empty()) {
+                    std::string t = dtmm::Lower(val);
+                    ids.back().second = t == "attachment" ? 1 : (t == "towed" || t == "trailer") ? 2 : (t == "machine" || t == "vehicle") ? 0 : -1;
+                }
             }
             if (modName.empty()) modName = U8(e.path().filename());
             for (auto& id : ids)
-                if (seen.insert(id).second) items.push_back({id, modName});
+                if (seen.insert(id.first).second) items.push_back({id.first, modName, id.second});
         }
     }
     std::lock_guard<std::mutex> lk(g_mu);
@@ -207,16 +220,65 @@ void RunSpawn(void* site, const std::string& cls) {
     }
 }
 
+int CallSendBack(void* site, const GccStr* name, GccStr* why, bool* faulted) {
+    __try {
+        return g_sendBack(site, name, why);
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        *faulted = true;
+        return -1;
+    }
+}
+
+void RunSendBack(void* site, const std::string& cls) {
+    static thread_local std::string keep;
+    keep = cls;
+    GccStr name{};
+    if (cls.size() < 16) {
+        memcpy(name.local, cls.c_str(), cls.size() + 1);
+        name.p = name.local;
+    } else {
+        name.p = keep.data();
+        name.cap = keep.size();
+    }
+    name.n = cls.size();
+    GccStr why{};
+    why.p = why.local;
+    why.n = 0;
+    why.local[0] = 0;
+    bool faulted = false;
+    int r = CallSendBack(site, &name, &why, &faulted);
+    if (faulted) {
+        Log("spawner: %s: the game's send back stopped with an error; removing is off until the game restarts", cls.c_str());
+        g_sendBack = nullptr;
+        Answer(Pretty(cls) + ": the game's send back did not work on this game version. Removing is off.");
+        return;
+    }
+    std::string reason = why.p && why.n && why.n < 512 ? std::string(why.p, why.n) : "";
+    if (r == -1) {
+        Log("spawner: send back %s refused: %s", cls.c_str(), reason.c_str());
+        Answer(Pretty(cls) + " was not removed: " + (reason.empty() ? "the game refused it" : reason) + ".");
+    } else if (r == -2) {
+        Log("spawner: send back %s asked of the host", cls.c_str());
+        Answer(Pretty(cls) + ": asked the host of this game to remove it.");
+    } else {
+        Log("spawner: %s sent back (%d)", cls.c_str(), r);
+        Answer(Pretty(cls) + " was removed.");
+    }
+}
+
 uintptr_t __fastcall StepHook(void* site) {
     uintptr_t r = g_stepOrig(site);      // the game's step (and any mod's hook on it) first, untouched
     g_site = site;
     g_siteTick = (int64_t)GetTickCount64();
-    std::deque<std::string> todo;
+    std::deque<Ask> todo;
     {
         std::lock_guard<std::mutex> lk(g_mu);
         todo.swap(g_queue);
     }
-    for (auto& c : todo) if (g_spawn) RunSpawn(site, c);
+    for (auto& a : todo) {
+        if (a.remove) { if (g_sendBack) RunSendBack(site, a.cls); }
+        else if (g_spawn) RunSpawn(site, a.cls);
+    }
     return r;
 }
 
@@ -231,6 +293,53 @@ void SpawnerNoteFile(const std::string& rel) {
     if (name.empty() || name.find('/') != std::string::npos || name.find('.') != std::string::npos) return;
     std::lock_guard<std::mutex> lk(g_mu);
     g_classes.insert(name);
+}
+
+// the bytes the game read (no C++ objects here: a bad guess at its layout only faults inside the __try)
+static size_t CopyRead(const void* out, char* buf, size_t cap) {
+    __try {
+        const char* p = ((const char* const*)out)[0];
+        uintptr_t x = ((const uintptr_t*)out)[1];
+        size_t n = x < (1u << 26) ? (size_t)x : (x > (uintptr_t)p && x - (uintptr_t)p < (1u << 26)) ? (size_t)(x - (uintptr_t)p) : 0;
+        if (!p || !n) return 0;
+        if (n > cap) n = cap;
+        memcpy(buf, p, n);
+        return n;
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        return 0;
+    }
+}
+
+// What a machine file makes: a vehicle (a seat or an engine), a trailer (none, but an eye to hitch to, or wheels) or an
+// attachment (the rest: buckets, boxes). The game read it into a libstdc++ string or a byte vector: {data, size} or
+// {begin, end}; anything else is left alone.
+void SpawnerNoteData(const std::string& rel, const void* out) {
+    if (!out || rel.rfind("machines/", 0) != 0 || rel.size() < 15 || rel.compare(rel.size() - 5, 5, ".toml") != 0) return;
+    std::string name = rel.substr(9, rel.size() - 14);
+    if (name.empty() || name.find('/') != std::string::npos || name.find('.') != std::string::npos) return;
+    static thread_local std::vector<char> buf(1 << 20);
+    size_t got = CopyRead(out, buf.data(), buf.size());
+    if (!got) return;
+    std::string text(buf.data(), got);
+    auto has = [&](const char* sec) { return text.find(sec) != std::string::npos; };
+    // the game's own files: a machine has [drive] (and most a [cab]); a mod's may name its seat or engine instead
+    bool driven = has("[drive]") || has("[cab]") || has("[[seat]]") || has("[[engine]]") || has("[[driver]]") || has("[engine]") ||
+                  has("[[wheel_drive]]");
+    // <class>_rig.toml: the tracks, hoses and cylinders of a machine's animation, nothing to spawn
+    bool rig = has("[path]") && !has("[body]") && !has("[mesh]") && !has("[frame]");
+    bool eye = false;
+    for (auto& line : dtmm::Split(text, '\n')) { std::string t = dtmm::Trim(line); if (t.rfind("eye", 0) == 0 && t.find('=') != std::string::npos && dtmm::Trim(t.substr(3, t.find('=') - 3)).empty()) { eye = true; break; } }
+    bool rolls = has("[wheels]") || has("[[axle]]") || has("[[bogie]]");
+    int kind = rig ? 3 : driven ? 0 : (eye || rolls) ? 2 : 1;
+    std::string secs;
+    for (auto& line : dtmm::Split(text, '\n')) {
+        std::string t = dtmm::Trim(line);
+        if (t.size() > 2 && t[0] == '[' && (isalpha((unsigned char)t[1]) || t[1] == '[') && secs.size() < 160 && secs.find(t) == std::string::npos) secs += t + " ";
+    }
+    std::lock_guard<std::mutex> lk(g_mu);
+    if (g_kinds.count(name) && g_kinds[name] == kind) return;
+    g_kinds[name] = kind;
+    Log("spawner: %s: %s (%s)", name.c_str(), kind == 0 ? "vehicle" : kind == 1 ? "attachment" : kind == 2 ? "trailer" : "a rig, not listed", secs.c_str());
 }
 
 // The spawn routine, the site's step and the call of the step from the fix-up file (all checked against the game).
@@ -284,6 +393,16 @@ void SetupSpawner() {
         }
     }
     g_spawn = (SpawnFn)spawn;
+    // the game's send back, found the same way (removing is off without it; spawning still works)
+    {
+        uint8_t* sbText = FindString(im, "send back: %s asked of the host at tick %d");
+        if (!sbText) sbText = FindString(im, "send back: %s asked of the host");
+        auto sbLeas = sbText ? LeasOf(im, sbText) : std::vector<uint8_t*>{};
+        uint8_t* sb = sbLeas.size() == 1 ? FunctionOf(sbLeas[0]) : nullptr;
+        g_sendBack = (SendBackFn)sb;
+        if (sb) Log("spawner: send back +0x%llx", (unsigned long long)(sb - im.base));
+        else Log("spawner: the game's \"send back\" was not found (text %s, %zu use(s)): removing is off", sbText ? "found" : "missing", sbLeas.size());
+    }
     int hooked = 0;
     for (auto call : stepCalls) {
         void* orig = nullptr;
@@ -316,15 +435,25 @@ int SpawnerState(char* out, int n) {
     return state;
 }
 
-// one line each: "class\tmod name" (mod name empty for the game's own)
+// one line each: "class\tmod name\tkind" (mod name empty for the game's own; kind vehicle, attachment or trailer)
 int SpawnerClasses(char* out, int n) {
     if ((int64_t)GetTickCount64() - g_modItemsAt > 10000) { g_modItemsAt = (int64_t)GetTickCount64(); ScanModItems(); }
     std::string all;
     {
         std::lock_guard<std::mutex> lk(g_mu);
         std::set<std::string> mine;
-        for (auto& m : g_modItems) { all += m.id + "\t" + m.label + "\n"; mine.insert(m.id); }
-        for (auto& c : g_classes) if (!mine.count(c)) { all += c; all += "\t\n"; }
+        static const char* kKind[] = {"vehicle", "attachment", "trailer"};
+        auto kindOf = [&](const std::string& c, int fromMod) {
+            if (fromMod >= 0) return kKind[fromMod];
+            auto it = g_kinds.find(c);
+            return it == g_kinds.end() || it->second > 2 ? kKind[0] : kKind[it->second];
+        };
+        for (auto& m : g_modItems) { all += m.id + "\t" + m.label + "\t" + kindOf(m.id, m.kind) + "\n"; mine.insert(m.id); }
+        for (auto& c : g_classes) {
+            auto it = g_kinds.find(c);
+            if (mine.count(c) || (it != g_kinds.end() && it->second == 3)) continue;   // a mod's row, or a rig
+            all += c + "\t\t" + kindOf(c, -1) + "\n";
+        }
     }
     if (out && n > 0) strncpy_s(out, n, all.c_str(), _TRUNCATE);
     return (int)all.size() + 1;
@@ -334,8 +463,17 @@ int SpawnerSpawn(const char* mod, const char* cls) {
     if (!g_spawn || !cls || !*cls || strlen(cls) > 120) return 0;
     std::lock_guard<std::mutex> lk(g_mu);
     if (g_queue.size() >= 8) return 0;
-    g_queue.push_back(cls);
+    g_queue.push_back({false, cls});
     Log("spawner: %s asked for %s", mod ? mod : "?", cls);
+    return 1;
+}
+
+int SpawnerSendBack(const char* mod, const char* cls) {
+    if (!g_sendBack || !g_stepOrig || !cls || !*cls || strlen(cls) > 120) return 0;
+    std::lock_guard<std::mutex> lk(g_mu);
+    if (g_queue.size() >= 8) return 0;
+    g_queue.push_back({true, cls});
+    Log("spawner: %s asked to send back %s", mod ? mod : "?", cls);
     return 1;
 }
 

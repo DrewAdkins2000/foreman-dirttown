@@ -46,11 +46,12 @@ void SelectNexus(int modId);
 struct SpawnerView {
     int state = -1;                        // 1 ready in a site, 0 no site, -1 off
     std::string why;                       // why it is off
-    struct Entry { std::string cls, mod; };   // mod: the game's own mod it comes from ("" the game's)
+    struct Entry { std::string cls, mod; int kind = 0; };   // mod: the mod it comes from ("" the game's); kind 0 vehicle, 1 attachment, 2 trailer
     std::vector<Entry> classes;
     std::string result;                    // the last spawn's answer
     std::string key;                       // "F10"
     std::function<bool(const std::string&)> spawn;
+    std::function<bool(const std::string&)> remove;   // the game's send back (empty: not on this Foreman/game)
 };
 bool DrawSpawner(const UiFonts& fonts, const UiHost& host, SpawnerView& view);   // false: closed
 
