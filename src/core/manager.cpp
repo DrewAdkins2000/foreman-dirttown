@@ -68,6 +68,9 @@ void Manager::Start(Host host, const fs::path& gameDirHint) {
 
 void Manager::Stop() {
     if (!started_) return;
+    // the desktop app closing with a downloaded Foreman update: start the installer, which waits for this window
+    // (and the game) to close and then installs silently
+    if (primary_ && host_ == Host::Desktop && !quitRequested_ && ForemanUpdate().state == "ready") InstallForemanUpdate(false);
     stop_ = true;
     {
         std::lock_guard<std::mutex> lk(mu_);
@@ -131,9 +134,9 @@ void Manager::periodic() {
             lastGuardCheck_ = NowUnix();
             post(0, [this] { checkGuard(); });
         }
-        // Foreman's own update: 2 minutes after start, then every 6 hours
+        // Foreman's own update: 10 seconds after start, then every 6 hours
         if (primary_ && host_ != Host::Applier && GetSettings().updateForeman &&
-            (lastSelfCheck_ == 0 ? NowUnix() - startedAt_ >= 120 : NowUnix() - lastSelfCheck_ >= 6 * 3600)) {
+            (lastSelfCheck_ == 0 ? NowUnix() - startedAt_ >= 10 : NowUnix() - lastSelfCheck_ >= 6 * 3600)) {
             lastSelfCheck_ = NowUnix();
             post(2, [this] { checkForemanUpdate(); });
         }
@@ -1305,12 +1308,12 @@ void Manager::checkForemanUpdate() {
     }
     set([&](SelfUpdate& u) { u.state = "ready"; u.setup = setup; });
     Log("self-update: Foreman %s downloaded and checked", version.c_str());
-    // in the game: hand it over now, it installs when the game closes. In the desktop app: the player picks the moment
-    // (Settings), unless the game is running, when it installs once both are closed.
+    // in the game: hand it over now, it installs when the game closes. In the desktop app: INSTALL NOW (Settings) installs
+    // at once; otherwise Stop() hands it over when the window closes, and it installs in the background (no click needed).
     Settings s = GetSettings();
     if (s.foremanUpdateLaunched == version) { set([](SelfUpdate& u) { u.state = "waiting"; }); return; }
     if (host_ == Host::Game || GameRunning()) InstallForemanUpdate(false);
-    else Notify(1, "Foreman " + version + " is ready: Settings > Foreman itself > INSTALL NOW (or it installs after your next game).");
+    else Notify(1, "Foreman " + version + " is ready: it installs by itself when you close this window (or INSTALL NOW in Settings > Foreman itself).");
 }
 
 bool Manager::InstallForemanUpdate(bool quitApp) {
@@ -1337,7 +1340,7 @@ bool Manager::InstallForemanUpdate(bool quitApp) {
     saveSettings();
     Log("self-update: installer started for %s%s", u.version.c_str(), quitApp ? " (the app closes for it)" : "");
     if (quitApp) quitRequested_ = true;
-    else Notify(1, "Foreman " + u.version + " installs when you close the game.");
+    else Notify(1, "Foreman " + u.version + (host_ == Host::Game ? " installs when you close the game." : " installs when you close Foreman and the game."));
     bump();
     return true;
 }

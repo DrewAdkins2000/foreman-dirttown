@@ -646,9 +646,17 @@ DWORD WINAPI PipeThread(void* arg) {
 
 }  // namespace
 
+// FOREMAN_TEST_PIPE: tests run their own Foreman beside the player's open one
+static std::wstring PipeName() {
+    wchar_t buf[128];
+    DWORD n = GetEnvironmentVariableW(L"FOREMAN_TEST_PIPE", buf, 128);
+    if (n && n < 128) return L"\\\\.\\pipe\\" + std::wstring(buf, n);
+    return W(kPipeName);
+}
+
 bool PipeServer::Start(std::function<void(const std::string&)> onMessage) {
     if (thread_) return true;
-    std::wstring name = W(kPipeName);
+    std::wstring name = PipeName();
     HANDLE pipe = CreateNamedPipeW(name.c_str(), PIPE_ACCESS_DUPLEX | FILE_FLAG_OVERLAPPED | FILE_FLAG_FIRST_PIPE_INSTANCE,
                                    PIPE_TYPE_MESSAGE | PIPE_READMODE_MESSAGE | PIPE_WAIT | PIPE_REJECT_REMOTE_CLIENTS,
                                    PIPE_UNLIMITED_INSTANCES, 4096, kPipeBuf, 0, nullptr);
@@ -679,7 +687,7 @@ void PipeServer::Stop() {
 }
 
 bool PipeSend(const std::string& line, int timeoutMs) {
-    std::wstring name = W(kPipeName);
+    std::wstring name = PipeName();
     ULONGLONG deadline = GetTickCount64() + (ULONGLONG)std::max(1, timeoutMs);
     HANDLE h = INVALID_HANDLE_VALUE;
     for (;;) {
