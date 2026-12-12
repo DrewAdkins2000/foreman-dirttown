@@ -67,7 +67,7 @@ using namespace dtmm;
 
 namespace {
 
-constexpr const char* kBundledLoaderFallback = "1.3.0";   // Foreman Mod Loader (our version.dll proxy)
+constexpr const char* kBundledLoaderFallback = "1.3.1";   // Foreman Mod Loader (our version.dll proxy)
 constexpr const wchar_t* kUninstallExeName = L"Uninstall Foreman.exe";
 constexpr const wchar_t* kOldUninstallExeName = L"Uninstall Dirt Town Mod Manager.exe";   // before the rename
 constexpr const char* kShownName = "Foreman - Dirt Town Mod Manager";
