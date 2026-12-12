@@ -1,0 +1,34 @@
+﻿Foreman Mod Loader 1.0.0, game folder C:/Program Files (x86)/Steam/steamapps/common/Dirt Town
+game: Dirt Town 0.2.0 5c25db8fe242, Steam branch public, Steam build 27290801
+mod folder C:/Program Files (x86)/Steam/steamapps/common/Dirt Town/mods/autopilot
+mod folder C:/Program Files (x86)/Steam/steamapps/common/Dirt Town/mods/cat335f
+mod folder C:/Program Files (x86)/Steam/steamapps/common/Dirt Town/mods/cedar_creek
+mod folder C:/Program Files (x86)/Steam/steamapps/common/Dirt Town/mods/d6xe
+mod heavy_haul: made for game 9b728dc85f75, this is 5c25db8fe242: not loaded
+mod folder C:/Program Files (x86)/Steam/steamapps/common/Dirt Town/mods/heavyworks
+mod folder C:/Program Files (x86)/Steam/steamapps/common/Dirt Town/mods/ht75_water_tank
+mod folder C:/Program Files (x86)/Steam/steamapps/common/Dirt Town/mods/kenworth_w900
+mod folder C:/Program Files (x86)/Steam/steamapps/common/Dirt Town/mods/mod_manager
+mod folder C:/Program Files (x86)/Steam/steamapps/common/Dirt Town/mods/paving_native
+mod folder C:/Program Files (x86)/Steam/steamapps/common/Dirt Town/mods/pelle_335f
+mod folder C:/Program Files (x86)/Steam/steamapps/common/Dirt Town/mods/trainer
+mod autopilot: 2 data file(s)
+mod cedar_creek: 1 data file(s)
+mod kenworth_w900: 16 data file(s)
+mod trainer: 24 data file(s)
+data files from mods: 61
+file reader hooked at dirttown.exe+0x12c0cc0
+mod cat335f: official\cat335f in 1 profile(s)
+mod cedar_creek: site cedar_creek in 1 profile(s)
+autopilot: ready 0.5.1 on public 0.2.0 (5c25db8fe242): F7 route editor, Home autopilot menu, End stops all
+code mod loaded: C:/Program Files (x86)/Steam/steamapps/common/Dirt Town/mods/autopilot/autopilot.dll
+heavyworks: HeavyWorks pret (jeu 0.2.0) : tronconneuse, menu F7, touches des pelles, dezoom
+code mod loaded: C:/Program Files (x86)/Steam/steamapps/common/Dirt Town/mods/heavyworks/heavyworks.dll
+mod_manager: Foreman - Dirt Town Mod Manager 1.0.0 loaded (loader 1.0.0)
+code mod loaded: C:/Program Files (x86)/Steam/steamapps/common/Dirt Town/mods/mod_manager/dt_modmanager.dll
+code mod loaded: C:/Program Files (x86)/Steam/steamapps/common/Dirt Town/mods/pelle_335f/hw_check_pelle_335f.dll
+code mod loaded: C:/Program Files (x86)/Steam/steamapps/common/Dirt Town/mods/trainer/dt_trainer.dll
+ready: 13 mod(s), 5 code mod DLL(s)
+game UI: Dear ImGui context at 000002F70AD04220 (found by its own layout, no game address)
+game UI: frame events on (main menu and sites)
+notice for the player: heavy_haul is made for another version of Dirt Town (9b728dc85f75)

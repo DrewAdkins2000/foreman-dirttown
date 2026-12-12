@@ -1,0 +1,27 @@
+# build outputs
+/build/
+/dist/
+/installer_payload/
+*.obj
+*.pdb
+*.ilk
+*.exp
+*.lib
+*.exe
+*.dll
+*.res
+*.bin
+
+# marketing images, release zips and reports (not source)
+/nexus/
+/showcase/raw/
+/showcase/game/
+
+# test runs: archives, installs, logs, screenshots
+/tests/archives/
+/tests/setup_test/
+/tests/**/out/
+/tests/*.log
+/tests/*.txt
+/tests/*.png
+/tests/**/work/
