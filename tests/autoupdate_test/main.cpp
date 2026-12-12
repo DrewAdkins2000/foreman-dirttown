@@ -8,6 +8,12 @@ using namespace dtmm;
 int wmain(int argc, wchar_t** argv) {
     if (argc < 2) return 2;
     Manager& M = Manager::Get();
+    if (argc > 2 && std::wstring(argv[2]) == L"--background") {   // the scheduled task's run
+        int r = M.BackgroundForemanUpdate();
+        SelfUpdate u = M.ForemanUpdate();
+        printf("background: exit %d, state=%s version=%s error='%s'\n", r, u.state.c_str(), u.version.c_str(), u.error.c_str());
+        return r;
+    }
     auto t0 = std::chrono::steady_clock::now();
     M.Start(Host::Desktop, argv[1]);
     std::string last;

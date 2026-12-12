@@ -216,6 +216,13 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
             return Apply(pid, relaunch);
         }
         if (a == "--overlay" && i + 1 < args.size()) return RunOverlay((uint32_t)strtoul(args[i + 1].c_str(), nullptr, 10));
+        if (a == "--background-update") {
+            // the daily scheduled task: only when neither Foreman's window nor the game (which updates Foreman itself) runs
+            HANDLE open = OpenMutexW(SYNCHRONIZE, FALSE, L"Local\\DirtTownModManagerDesktop");
+            if (open) { CloseHandle(open); return 0; }
+            if (FindGameProcess()) return 0;
+            return Manager::Get().BackgroundForemanUpdate();
+        }
         if (a == "--register-nxm") {
             std::string prev;
             bool ok = RegisterNxmHandler(ExePath(), &prev);

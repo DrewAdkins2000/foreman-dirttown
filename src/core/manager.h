@@ -205,6 +205,10 @@ public:
     void RestartGame();                              // applies pending changes and starts the game again
     SelfUpdate ForemanUpdate() const;
     void CheckForemanUpdate();                       // now (also every 6 hours on its own)
+    // The scheduled task's run (DirtTownModManager.exe --background-update), with no window and no Start(): check
+    // finepointinteractive.com, download and check a new version, and hand it to its installer, which installs once
+    // the game and Foreman's window are closed. Nothing when "update Foreman" is off. 0 ok, 1 failed.
+    int BackgroundForemanUpdate();
     bool InstallForemanUpdate(bool quitApp);         // hand the ready update to the installer; quitApp: the desktop app closes for it
     bool QuitRequested() const { return quitRequested_.load(); }
     void LaunchGame();

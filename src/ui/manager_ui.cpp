@@ -1652,7 +1652,7 @@ void DrawSettings() {
         Font f(FR(), 15.0f);
         bool b = s.updateForeman;
         if (ImGui::Checkbox("Keep Foreman up to date", &b)) M.UpdateSettings([&](Settings& x) { x.updateForeman = b; });
-        Tooltip("New versions come from finepointinteractive.com, are checked against their published checksum, and install by themselves once the game and this window are closed. Your settings and mods stay.");
+        Tooltip("New versions come from finepointinteractive.com, are checked against their published checksum, and install by themselves once the game and this window are closed. A daily Windows task (\"Foreman Update\") also checks when Foreman is not open. Your settings and mods stay.");
         SelfUpdate u = M.ForemanUpdate();
         std::string line;
         ImU32 c = kMuted;

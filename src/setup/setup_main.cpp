@@ -35,6 +35,7 @@
 #include <shlobj.h>
 #include <shlwapi.h>
 #include <shobjidl.h>
+#include <taskschd.h>
 #include <tlhelp32.h>
 
 #include <algorithm>
@@ -61,6 +62,8 @@
 #pragma comment(lib, "uuid.lib")
 #pragma comment(lib, "ole32.lib")
 #pragma comment(lib, "shell32.lib")
+#pragma comment(lib, "taskschd.lib")
+#pragma comment(lib, "oleaut32.lib")
 #pragma comment(lib, "advapi32.lib")
 
 using namespace dtmm;
@@ -83,6 +86,8 @@ struct Args {
     bool desktopShortcut = false, removeLoader = false, removeCache = false, replaceOtherLoader = false;
     bool noUsageStats = false;
     bool update = false, relaunch = false;   // --update: Foreman updating itself (keep every choice); --relaunch: start the app after
+    std::wstring testTaskExe;
+    bool testRemoveTask = false;
     std::vector<DWORD> waitPids;             // --wait-pid N: wait for these processes to end first
     std::wstring game, installDir, payloadDir, logFile, testPage, settingsDir;
 } g_args;
@@ -119,6 +124,8 @@ bool ParseArgs() {
         else if (a == L"--log") value(g_args.logFile);
         else if (a == L"--test-page") value(g_args.testPage);
         else if (a == L"--settings-dir") value(g_args.settingsDir);
+        else if (a == L"--test-add-update-task") value(g_args.testTaskExe);       // TEST ONLY: add the daily task for that exe
+        else if (a == L"--test-remove-update-task") g_args.testRemoveTask = true; // TEST ONLY: remove it
         else ok = false;
     }
     LocalFree(argv);
@@ -630,6 +637,9 @@ struct InstallSummary {
     std::vector<std::string> lines;
 } g_summary;
 
+bool RegisterUpdateTask(const fs::path& exe);
+void RemoveUpdateTask();
+
 void RunInstall(const InstallOptions& o, Progress& prog) {
     g_summary.lines.clear();
     const fs::path game = o.gameDir, app = o.installDir;
@@ -765,6 +775,10 @@ void RunInstall(const InstallOptions& o, Progress& prog) {
             Say("Registered for nxm:// links (Mod Manager Download)");
             g_summary.lines.push_back("Handles \"Mod Manager Download\" buttons on Nexus Mods");
         }
+        if (RegisterUpdateTask(app / kAppExeName)) {
+            Say("Added the daily update task (Task Scheduler: \"Foreman Update\")");
+            g_summary.lines.push_back("Keeps itself up to date once a day, also when you do not open it");
+        }
     } else {
         Say("Skipping the registry (--no-registry)");
     }
@@ -837,6 +851,83 @@ void RemovePath(const fs::path& p) {
     }
 }
 
+// The daily "Foreman Update" task (Task Scheduler, this user only, no admin): DirtTownModManager.exe --background-update
+// keeps Foreman up to date also when nobody opens it. It runs at a random time of day, or at the next chance when the PC
+// was off, does nothing while Foreman or the game is open (they update it themselves) or with "update Foreman" off.
+static const wchar_t* kUpdateTask = L"Foreman Update";
+
+static ITaskFolder* TaskRoot(ITaskService** svcOut) {
+    ITaskService* svc = nullptr;
+    if (FAILED(CoCreateInstance(CLSID_TaskScheduler, nullptr, CLSCTX_INPROC_SERVER, IID_ITaskService, (void**)&svc))) return nullptr;
+    VARIANT none{};
+    if (FAILED(svc->Connect(none, none, none, none))) { svc->Release(); return nullptr; }
+    ITaskFolder* root = nullptr;
+    BSTR path = SysAllocString(L"\\");
+    HRESULT hr = svc->GetFolder(path, &root);
+    SysFreeString(path);
+    if (FAILED(hr)) { svc->Release(); return nullptr; }
+    *svcOut = svc;
+    return root;
+}
+
+static std::wstring XmlEscape(const std::wstring& s) {
+    std::wstring o;
+    for (wchar_t c : s) {
+        if (c == L'&') o += L"&amp;"; else if (c == L'<') o += L"&lt;"; else if (c == L'>') o += L"&gt;"; else if (c == L'"') o += L"&quot;"; else o += c;
+    }
+    return o;
+}
+
+bool RegisterUpdateTask(const fs::path& exe) {
+    ITaskService* svc = nullptr;
+    ITaskFolder* root = TaskRoot(&svc);
+    if (!root) return false;
+    SYSTEMTIME now;
+    GetLocalTime(&now);
+    // a time of day of its own for each PC (10:00-21:59), so not every Foreman asks at once
+    unsigned r = (unsigned)GetTickCount64() ^ (unsigned)GetCurrentProcessId() * 2654435761u;
+    int hour = 10 + (int)(r % 12), minute = (int)((r / 12) % 60);
+    wchar_t start[32];
+    swprintf_s(start, L"%04d-%02d-%02dT%02d:%02d:00", now.wYear, now.wMonth, now.wDay, hour, minute);
+    std::wstring xml =
+        L"<?xml version=\"1.0\" encoding=\"UTF-16\"?>"
+        L"<Task version=\"1.2\" xmlns=\"http://schemas.microsoft.com/windows/2004/02/mit/task\">"
+        L"<RegistrationInfo><Author>Foreman</Author><Description>Keeps Foreman - Dirt Town Mod Manager up to date. "
+        L"It checks finepointinteractive.com once a day and installs a new version when Dirt Town and Foreman are closed. "
+        L"Turn it off in Foreman: Settings, Foreman itself.</Description></RegistrationInfo>"
+        L"<Triggers><CalendarTrigger><StartBoundary>" + std::wstring(start) + L"</StartBoundary><Enabled>true</Enabled>"
+        L"<ScheduleByDay><DaysInterval>1</DaysInterval></ScheduleByDay></CalendarTrigger></Triggers>"
+        L"<Principals><Principal id=\"Author\"><LogonType>InteractiveToken</LogonType><RunLevel>LeastPrivilege</RunLevel></Principal></Principals>"
+        L"<Settings><MultipleInstancesPolicy>IgnoreNew</MultipleInstancesPolicy><DisallowStartIfOnBatteries>false</DisallowStartIfOnBatteries>"
+        L"<StopIfGoingOnBatteries>false</StopIfGoingOnBatteries><StartWhenAvailable>true</StartWhenAvailable>"
+        L"<RunOnlyIfNetworkAvailable>true</RunOnlyIfNetworkAvailable><ExecutionTimeLimit>PT1H</ExecutionTimeLimit>"
+        L"<Enabled>true</Enabled><Hidden>false</Hidden></Settings>"
+        L"<Actions Context=\"Author\"><Exec><Command>" + XmlEscape(exe.wstring()) + L"</Command><Arguments>--background-update</Arguments>"
+        L"<WorkingDirectory>" + XmlEscape(exe.parent_path().wstring()) + L"</WorkingDirectory></Exec></Actions></Task>";
+    BSTR name = SysAllocString(kUpdateTask), text = SysAllocString(xml.c_str());
+    VARIANT none{};
+    IRegisteredTask* task = nullptr;
+    HRESULT hr = root->RegisterTask(name, text, TASK_CREATE_OR_UPDATE, none, none, TASK_LOGON_INTERACTIVE_TOKEN, none, &task);
+    SysFreeString(name);
+    SysFreeString(text);
+    if (task) task->Release();
+    root->Release();
+    svc->Release();
+    if (FAILED(hr)) Say("Could not add the daily update task (0x%08lx); Foreman still updates itself when it runs", (unsigned long)hr);
+    return SUCCEEDED(hr);
+}
+
+void RemoveUpdateTask() {
+    ITaskService* svc = nullptr;
+    ITaskFolder* root = TaskRoot(&svc);
+    if (!root) return;
+    BSTR name = SysAllocString(kUpdateTask);
+    if (SUCCEEDED(root->DeleteTask(name, 0))) Say("Removed the daily update task");
+    SysFreeString(name);
+    root->Release();
+    svc->Release();
+}
+
 void RunUninstall(const UninstallOptions& o, Progress& prog) {
     prog.total = 6;
     const fs::path game = o.gameDir, app = o.installDir;
@@ -904,6 +995,7 @@ void RunUninstall(const UninstallOptions& o, Progress& prog) {
             RestoreNxmHandler(prevNxm);
             Say(prevNxm.empty() ? "Removed the nxm:// handler" : "Gave nxm:// links back to the previous handler");
         }
+        RemoveUpdateTask();
         RegDeleteTreeW(HKEY_CURRENT_USER, kOurKey);
         RegDeleteKeyW(HKEY_CURRENT_USER, kOurKey);
         RegDeleteTreeW(HKEY_CURRENT_USER, kUninstallKey);
@@ -1991,6 +2083,10 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, LPWSTR, int) {
                         L"--payload-dir <dir> --no-registry --log <file>",
                         L"Foreman - Dirt Town Mod Manager Setup", MB_ICONERROR);
         code = 2;
+    } else if (!g_args.testTaskExe.empty() || g_args.testRemoveTask) {
+        if (g_args.testRemoveTask) RemoveUpdateTask();
+        code = g_args.testTaskExe.empty() ? 0 : RegisterUpdateTask(fs::path(g_args.testTaskExe)) ? 0 : 1;
+        Say("Exit code %d", code);
     } else if (g_args.silent) {
         code = RunSilent();
         Say("Exit code %d", code);

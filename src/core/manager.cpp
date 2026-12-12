@@ -1316,6 +1316,17 @@ void Manager::checkForemanUpdate() {
     else Notify(1, "Foreman " + version + " is ready: it installs by itself when you close this window (or INSTALL NOW in Settings > Foreman itself).");
 }
 
+int Manager::BackgroundForemanUpdate() {
+    host_ = Host::Desktop;
+    loadSettings();
+    if (!GetSettings().updateForeman) { Log("background update: off in Settings"); return 0; }
+    checkForemanUpdate();
+    SelfUpdate u = ForemanUpdate();
+    Log("background update: %s%s%s", u.state.c_str(), u.version.empty() ? "" : (" " + u.version).c_str(), u.error.empty() ? "" : (": " + u.error).c_str());
+    if (u.state == "ready") return InstallForemanUpdate(false) ? 0 : 1;
+    return u.state == "failed" ? 1 : 0;
+}
+
 bool Manager::InstallForemanUpdate(bool quitApp) {
     SelfUpdate u = ForemanUpdate();
     if (u.setup.empty() || (u.state != "ready" && u.state != "waiting")) return false;
