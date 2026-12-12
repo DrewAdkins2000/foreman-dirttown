@@ -506,6 +506,19 @@ std::string Sha1Hex(const std::string& data) {
     });
 }
 
+std::string Sha256FileHex(const fs::path& file) {
+    FILE* f = _wfopen(file.c_str(), L"rb");
+    if (!f) return "";
+    std::string r = HashHex(BCRYPT_SHA256_ALGORITHM, [&](BCRYPT_HASH_HANDLE h) {
+        std::vector<unsigned char> buf(1 << 16);
+        size_t n;
+        while ((n = fread(buf.data(), 1, buf.size(), f)) > 0) BCryptHashData(h, buf.data(), (ULONG)n, 0);
+        return true;
+    });
+    fclose(f);
+    return r;
+}
+
 // ------------------------------------------------------------------------------------------------ log
 static std::mutex g_logMu;
 static std::deque<std::string> g_recent;

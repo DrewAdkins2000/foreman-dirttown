@@ -26,6 +26,7 @@ Manager& Manager::Get() {
 void Manager::Start(Host host, const fs::path& gameDirHint) {
     if (started_) return;
     started_ = true;
+    startedAt_ = NowUnix();
     host_ = host;
     nexus::SetApplication("DirtTownModManager", kVersion);
     loadSettings();
@@ -124,6 +125,12 @@ void Manager::periodic() {
         }
         watchDownloads();
         if (primary_ && NowUnix() - lastCheckIn_ >= 60) { lastCheckIn_ = NowUnix(); post(2, [this] { checkIn(); }); }
+        // Foreman's own update: 2 minutes after start, then every 6 hours
+        if (primary_ && host_ != Host::Applier && GetSettings().updateForeman &&
+            (lastSelfCheck_ == 0 ? NowUnix() - startedAt_ >= 120 : NowUnix() - lastSelfCheck_ >= 6 * 3600)) {
+            lastSelfCheck_ = NowUnix();
+            post(2, [this] { checkForemanUpdate(); });
+        }
         // the mods folder changes under us (the player, the game, the other app): rescan now and then
         int64_t now = NowUnix();
         if (now - lastScan >= 5) { lastScan = now; post(0, [this] { lib_.Scan(); }); }
@@ -155,6 +162,8 @@ void Manager::loadSettings() {
         s.uiScale = (float)std::clamp(j["uiScale"].num(1.0), 0.6, 2.0);
         s.shareUsage = j["shareUsage"].boolean(true);
         s.installId = j["installId"].str();
+        s.updateForeman = j["updateForeman"].boolean(true);
+        s.foremanUpdateLaunched = j["foremanUpdateLaunched"].str();
         for (auto& x : j["dismissedMessages"].items()) s.dismissedMessages.push_back(x.i32());
         for (auto& x : j["shownMessages"].items()) s.shownMessages.push_back(x.i32());
     }
@@ -178,6 +187,8 @@ void Manager::saveSettings() {
     j.set("uiScale", (double)s.uiScale);
     j.set("shareUsage", s.shareUsage);
     j.set("installId", s.installId);
+    j.set("updateForeman", s.updateForeman);
+    j.set("foremanUpdateLaunched", s.foremanUpdateLaunched);
     Json dm = Json::array(), sm = Json::array();
     for (int id : s.dismissedMessages) dm.push(id);
     for (int id : s.shownMessages) sm.push(id);
@@ -1116,6 +1127,121 @@ void Manager::SetShareUsage(bool on) {
     } else {
         lastCheckIn_ = 0;
     }
+}
+
+// ================================================================================================ Foreman's own update
+// latest.json on finepointinteractive.com: {"version": "1.2.0", "url": "https://finepointinteractive.com/...zip",
+// "sha256": "...", "notes": "..."}. The zip is taken only from finepointinteractive.com and only with that SHA-256;
+// it is the same download players get from the site (ForemanSetup.exe beside its "Foreman files"). The installer runs
+// with --update: it waits for the game and Foreman's app to close and keeps every choice the player made.
+static std::string ForemanUpdateManifestUrl() {
+    // FOREMAN_UPDATE_URL: a test manifest (also lets the zip come from a local test server)
+    wchar_t buf[1024];
+    DWORD n = GetEnvironmentVariableW(L"FOREMAN_UPDATE_URL", buf, 1024);
+    if (n && n < 1024) return U(std::wstring(buf, n));
+    return "https://finepointinteractive.com/projects/dirttown/foreman/latest.json";
+}
+static bool AllowedUpdateUrl(const std::string& url) {
+    if (StartsWith(url, "https://finepointinteractive.com/")) return true;
+    // a test manifest may point at a local test server
+    return GetEnvironmentVariableW(L"FOREMAN_UPDATE_URL", nullptr, 0) > 0 && (StartsWith(url, "http://127.0.0.1:") || StartsWith(url, "http://localhost:"));
+}
+
+SelfUpdate Manager::ForemanUpdate() const { std::lock_guard<std::mutex> lk(mu_); return self_; }
+void Manager::CheckForemanUpdate() { lastSelfCheck_ = NowUnix(); post(2, [this] { checkForemanUpdate(); }); }
+
+void Manager::checkForemanUpdate() {
+    auto set = [&](const std::function<void(SelfUpdate&)>& fn) { { std::lock_guard<std::mutex> lk(mu_); fn(self_); } bump(); };
+    {
+        std::lock_guard<std::mutex> lk(mu_);
+        if (self_.state == "downloading" || self_.state == "waiting") return;
+    }
+    set([](SelfUpdate& u) { u.state = "checking"; u.error.clear(); });
+    HttpResponse r = HttpRequest("GET", ForemanUpdateManifestUrl(), {{"Cache-Control", "no-cache"}}, "", 15000);
+    Json m = r.ok() ? Json::parse(r.body) : Json();
+    std::string version = m["version"].str(), url = m["url"].str(), sha = Lower(m["sha256"].str()), notes = m["notes"].str();
+    if (!m.isObject() || version.empty()) {
+        set([&](SelfUpdate& u) { u.state = "failed"; u.error = r.ok() ? "the update information could not be read" : "finepointinteractive.com could not be reached"; u.checkedAt = NowUnix(); });
+        Log("self-update: check failed (HTTP %d)", r.status);
+        return;
+    }
+    if (CompareVersions(version, kVersion) <= 0) {
+        set([&](SelfUpdate& u) { u.state = "current"; u.version = version; u.checkedAt = NowUnix(); });
+        return;
+    }
+    if (!AllowedUpdateUrl(url) || sha.size() != 64) {
+        set([&](SelfUpdate& u) { u.state = "failed"; u.version = version; u.error = "the update is not from finepointinteractive.com"; u.checkedAt = NowUnix(); });
+        Log("self-update: %s refused: url %s", version.c_str(), url.c_str());
+        return;
+    }
+    Log("self-update: Foreman %s is out (this is %s)", version.c_str(), kVersion);
+    set([&](SelfUpdate& u) { u.state = "downloading"; u.version = version; u.notes = notes; u.checkedAt = NowUnix(); });
+    fs::path dir = AppDataDir() / L"update";
+    fs::path zip = dir / P("Foreman-" + SanitizeFolderName(version) + ".zip");
+    fs::path unpacked = dir / P(SanitizeFolderName(version));
+    std::error_code ec;
+    fs::create_directories(dir, ec);
+    std::string err;
+    bool have = fs::exists(zip, ec) && Lower(Sha256FileHex(zip)) == sha;
+    if (!have && !HttpDownload(url, zip, {}, nullptr, nullptr, &err)) {
+        set([&](SelfUpdate& u) { u.state = "failed"; u.error = "download failed: " + err; });
+        return;
+    }
+    if (Lower(Sha256FileHex(zip)) != sha) {
+        fs::remove(zip, ec);
+        set([&](SelfUpdate& u) { u.state = "failed"; u.error = "the download did not match its checksum and was deleted"; });
+        Log("self-update: %s checksum mismatch: deleted", version.c_str());
+        return;
+    }
+    RemoveTree(unpacked);
+    if (!ExtractArchive(zip, unpacked, &err)) {
+        set([&](SelfUpdate& u) { u.state = "failed"; u.error = "could not unpack the update: " + err; });
+        return;
+    }
+    fs::path setup;
+    for (auto it = fs::recursive_directory_iterator(unpacked, ec); !ec && it != fs::recursive_directory_iterator(); it.increment(ec))
+        if (Lower(U(it->path().filename())) == "foremansetup.exe" && fs::is_directory(it->path().parent_path() / L"Foreman files", ec)) { setup = it->path(); break; }
+    if (setup.empty()) {
+        set([&](SelfUpdate& u) { u.state = "failed"; u.error = "the update has no ForemanSetup.exe"; });
+        return;
+    }
+    set([&](SelfUpdate& u) { u.state = "ready"; u.setup = setup; });
+    Log("self-update: Foreman %s downloaded and checked", version.c_str());
+    // in the game: hand it over now, it installs when the game closes. In the desktop app: the player picks the moment
+    // (Settings), unless the game is running, when it installs once both are closed.
+    Settings s = GetSettings();
+    if (s.foremanUpdateLaunched == version) { set([](SelfUpdate& u) { u.state = "waiting"; }); return; }
+    if (host_ == Host::Game || GameRunning()) InstallForemanUpdate(false);
+    else Notify(1, "Foreman " + version + " is ready: Settings > Updates > INSTALL NOW (or it installs after your next game).");
+}
+
+bool Manager::InstallForemanUpdate(bool quitApp) {
+    SelfUpdate u = ForemanUpdate();
+    if (u.setup.empty() || (u.state != "ready" && u.state != "waiting")) return false;
+    std::wstring cmd = L"\"" + u.setup.wstring() + L"\" --update --log \"" + (AppDataDir() / L"update" / L"setup.log").wstring() + L"\"";
+    if (uint32_t game = FindGameProcess()) cmd += L" --wait-pid " + std::to_wstring(game);
+    if (quitApp) cmd += L" --wait-pid " + std::to_wstring(GetCurrentProcessId()) + L" --relaunch";
+    STARTUPINFOW si{sizeof si};
+    PROCESS_INFORMATION pi{};
+    if (!CreateProcessW(u.setup.c_str(), cmd.data(), nullptr, nullptr, FALSE, CREATE_NO_WINDOW | DETACHED_PROCESS, nullptr,
+                        u.setup.parent_path().c_str(), &si, &pi)) {
+        { std::lock_guard<std::mutex> lk(mu_); self_.state = "failed"; self_.error = Fmt("the installer could not start (Windows error %lu)", GetLastError()); }
+        bump();
+        return false;
+    }
+    CloseHandle(pi.hThread);
+    CloseHandle(pi.hProcess);
+    {
+        std::lock_guard<std::mutex> lk(mu_);
+        self_.state = "waiting";
+        settings_.foremanUpdateLaunched = u.version;
+    }
+    saveSettings();
+    Log("self-update: installer started for %s%s", u.version.c_str(), quitApp ? " (the app closes for it)" : "");
+    if (quitApp) quitRequested_ = true;
+    else Notify(1, "Foreman " + u.version + " installs when you close the game.");
+    bump();
+    return true;
 }
 
 void Manager::checkIn() {

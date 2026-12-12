@@ -41,6 +41,16 @@ struct Settings {
     std::string installId;            // random, made on first run; not linked to the player
     std::vector<int> dismissedMessages; // messages the player closed
     std::vector<int> shownMessages;     // messages already announced with a note
+    bool updateForeman = true;          // download Foreman's own updates from finepointinteractive.com and install them
+    std::string foremanUpdateLaunched;  // the version whose update was handed to the installer (not twice)
+};
+
+// Foreman's own update (from finepointinteractive.com/projects/dirttown/foreman/latest.json)
+struct SelfUpdate {
+    std::string state = "idle";       // idle, checking, current, downloading, ready, waiting (for the game to close), failed
+    std::string version, notes, error;
+    int64_t checkedAt = 0;
+    std::filesystem::path setup;      // the new ForemanSetup.exe, unpacked next to its "Foreman files"
 };
 
 enum class JobState { Queued, Resolving, WaitingForBrowser, Downloading, Extracting, Installing, Done, Failed, Cancelled };
@@ -159,6 +169,10 @@ public:
     // ---- the game
     void RepairLoader();
     void RestartGame();                              // applies pending changes and starts the game again
+    SelfUpdate ForemanUpdate() const;
+    void CheckForemanUpdate();                       // now (also every 6 hours on its own)
+    bool InstallForemanUpdate(bool quitApp);         // hand the ready update to the installer; quitApp: the desktop app closes for it
+    bool QuitRequested() const { return quitRequested_.load(); }
     void LaunchGame();
 
     // ---- notes for the player
@@ -249,6 +263,10 @@ private:
     PipeServer pipe_;
     bool started_ = false;
     bool primary_ = false;
+    SelfUpdate self_;
+    int64_t lastSelfCheck_ = 0, startedAt_ = 0;
+    std::atomic<bool> quitRequested_{false};
+    void checkForemanUpdate();
 };
 
 // Rich text from Nexus' BBCode/HTML descriptions, for the UI.

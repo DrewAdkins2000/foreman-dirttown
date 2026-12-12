@@ -206,6 +206,7 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
     LocalFree(argvW);
 
     std::string nxm, installFile, gameDirArg;
+    bool updatedNow = false;
     for (size_t i = 0; i < args.size(); i++) {
         const std::string& a = args[i];
         if (a == "--apply") {
@@ -229,6 +230,7 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
             installFile = file;
         }
         if (a == "--tab" && i + 1 < args.size()) ui::SelectTab(atoi(args[i + 1].c_str()));
+        if (a == "--updated") updatedNow = true;
         if (a == "--select-mod" && i + 1 < args.size()) ui::SelectInstalled(args[i + 1]);
         if (a == "--select-nexus" && i + 1 < args.size()) ui::SelectNexus(atoi(args[i + 1].c_str()));
         if (a == "--game-dir" && i + 1 < args.size()) gameDirArg = args[i + 1];
@@ -251,6 +253,7 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
     M.Start(Host::Desktop, gameDirArg.empty() ? fs::path() : P(gameDirArg));
     if (!nxm.empty()) M.HandleNxm(nxm);
     if (!installFile.empty()) { M.InstallLocalFile(P(installFile)); ui::SelectTab(2); }
+    if (updatedNow) M.Notify(1, std::string("Foreman updated to ") + kVersion + ".");
 
     host::WindowOptions opts;
     opts.title = L"Foreman - Dirt Town Mod Manager";
@@ -275,7 +278,7 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
         if (gen != lastGen) { lastGen = gen; host::RequestRedraw(); }
         for (auto& j : M.Jobs()) if (j.active()) { host::RequestRedraw(); break; }
         if (M.CheckingUpdates() || M.Browse().loading) host::RequestRedraw();
-        return true;
+        return !M.QuitRequested();   // INSTALL NOW: the app closes so the installer can replace it
     });
     ui::ReleaseTextures();
     M.Stop();

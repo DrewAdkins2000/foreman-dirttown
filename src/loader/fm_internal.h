@@ -1,4 +1,4 @@
-// Foreman's parts talk through this header: loader.cpp (start, mods, files, settings, code mods), frame.cpp (the
+﻿// Foreman's parts talk through this header: loader.cpp (start, mods, files, settings, code mods), frame.cpp (the
 // game's Dear ImGui: frame events, notes on screen), api.cpp (Foreman's API and the Dirt Town Mod Loader-compatible
 // one).
 #pragma once
@@ -18,7 +18,7 @@ namespace fm {
 namespace fs = std::filesystem;
 
 constexpr const char* kName = "Foreman Mod Loader";
-constexpr const char* kVersion = "1.1.2";
+constexpr const char* kVersion = "1.2.1";
 constexpr const char* kCompatVersion = "2.3.1";   // the Dirt Town Mod Loader API level it answers to (MLApi v5)
 
 struct Setting { std::string name, def, help; };

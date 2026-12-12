@@ -1450,6 +1450,32 @@ void DrawSettings() {
         ColoredWrapped(kMuted, "An update of a mod whose code is running is put in place when the game closes; its settings file is kept.");
     }
 
+    section("FOREMAN ITSELF");
+    {
+        Font f(FR(), 15.0f);
+        bool b = s.updateForeman;
+        if (ImGui::Checkbox("Keep Foreman up to date", &b)) M.UpdateSettings([&](Settings& x) { x.updateForeman = b; });
+        Tooltip("New versions come from finepointinteractive.com, are checked against their published checksum, and install when the game is closed. Your settings and mods stay.");
+        SelfUpdate u = M.ForemanUpdate();
+        std::string line;
+        ImU32 c = kMuted;
+        if (u.state == "checking") line = "Checking for a new version...";
+        else if (u.state == "current") line = "Foreman " + std::string(kVersion) + " is the latest version.";
+        else if (u.state == "downloading") line = "Downloading Foreman " + u.version + "...";
+        else if (u.state == "ready") { line = "Foreman " + u.version + " is ready to install."; c = kGreen; }
+        else if (u.state == "waiting") { line = "Foreman " + u.version + " installs when the game and this window are closed."; c = kGreen; }
+        else if (u.state == "failed") { line = "Could not update Foreman: " + u.error; c = kRed; }
+        else line = "Foreman " + std::string(kVersion) + ".";
+        ColoredWrapped(c, line);
+        if (!u.notes.empty() && (u.state == "ready" || u.state == "waiting")) ColoredWrapped(kMuted, u.notes);
+        if (u.state == "ready" && !H->inGame) {
+            if (Btn("INSTALL NOW", Primary)) M.InstallForemanUpdate(true);
+            Tooltip("Closes this window, installs the new version and opens it again.");
+            ImGui::SameLine();
+        }
+        if (u.state != "checking" && u.state != "downloading" && Btn("CHECK FOR A NEW VERSION")) M.CheckForemanUpdate();
+    }
+
     section("GENERAL");
     {
         Font f(FR(), 15.0f);

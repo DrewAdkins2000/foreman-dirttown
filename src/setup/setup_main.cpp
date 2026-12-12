@@ -1,4 +1,4 @@
-// Foreman - Dirt Town Mod Manager Setup (ForemanSetup.exe): a single exe with a Dear ImGui wizard and the payload embedded (RCDATA "PAYLOAD",
+﻿// Foreman - Dirt Town Mod Manager Setup (ForemanSetup.exe): a single exe with a Dear ImGui wizard and the payload embedded (RCDATA "PAYLOAD",
 // written by tools\pack_payload.cpp). The same exe, copied to the install folder as
 // "Uninstall Foreman.exe" (older installs: "Uninstall Dirt Town Mod Manager.exe"), is the uninstaller.
 // Product name shown to players: "Foreman - Dirt Town Mod Manager". Internal ids are unchanged: DirtTownModManager.exe,
@@ -66,7 +66,7 @@ using namespace dtmm;
 
 namespace {
 
-constexpr const char* kBundledLoaderFallback = "1.1.2";   // Foreman Mod Loader (our version.dll proxy)
+constexpr const char* kBundledLoaderFallback = "1.2.1";   // Foreman Mod Loader (our version.dll proxy)
 constexpr const wchar_t* kUninstallExeName = L"Uninstall Foreman.exe";
 constexpr const wchar_t* kOldUninstallExeName = L"Uninstall Dirt Town Mod Manager.exe";   // before the rename
 constexpr const char* kShownName = "Foreman - Dirt Town Mod Manager";
@@ -81,6 +81,8 @@ struct Args {
     bool uninstall = false, silent = false, noLoader = false, noNxm = false, noShortcuts = false, noRegistry = false;
     bool desktopShortcut = false, removeLoader = false, removeCache = false, replaceOtherLoader = false;
     bool noUsageStats = false;
+    bool update = false, relaunch = false;   // --update: Foreman updating itself (keep every choice); --relaunch: start the app after
+    std::vector<DWORD> waitPids;             // --wait-pid N: wait for these processes to end first
     std::wstring game, installDir, payloadDir, logFile, testPage, settingsDir;
 } g_args;
 
@@ -98,6 +100,9 @@ bool ParseArgs() {
         std::wstring ignored;
         if (a == L"--uninstall") g_args.uninstall = true;
         else if (a == L"--silent") g_args.silent = true;
+        else if (a == L"--update") { g_args.update = true; g_args.silent = true; }
+        else if (a == L"--relaunch") g_args.relaunch = true;
+        else if (a == L"--wait-pid") { std::wstring v; value(v); if (DWORD pid = (DWORD)wcstoul(v.c_str(), nullptr, 10)) g_args.waitPids.push_back(pid); }
         else if (a == L"--no-loader") g_args.noLoader = true;
         else if (a == L"--no-nxm") g_args.noNxm = true;
         else if (a == L"--no-shortcuts") g_args.noShortcuts = true;
@@ -1006,12 +1011,30 @@ void UpdateSettings(bool shareUsage) {
 
 // ================================================================================================ silent mode
 int RunSilent() {
-    Say("%s setup %s (silent %s)", kShownName, kVersion, g_args.uninstall ? "uninstall" : "install");
+    Say("%s setup %s (silent %s)", kShownName, kVersion, g_args.uninstall ? "uninstall" : g_args.update ? "update" : "install");
     fs::path game = g_args.game;
     fs::path app = g_args.installDir;
     bool registry = !g_args.noRegistry;
     if (game.empty() && registry) game = P(RegGet("GameDir"));
     if (game.empty()) game = FindGame().dir;
+    if (g_args.update) {
+        // Foreman updating itself: one at a time; wait for the game and the app that started us; keep every choice
+        HANDLE one = CreateMutexW(nullptr, TRUE, L"Local\\ForemanSelfUpdate");
+        if (one && GetLastError() == ERROR_ALREADY_EXISTS) { Say("another update is already running"); return 0; }
+        if (app.empty() && registry) app = P(RegGet("InstallDir"));
+        for (DWORD pid : g_args.waitPids)
+            if (HANDLE h = OpenProcess(SYNCHRONIZE, FALSE, pid)) {
+                Say("waiting for process %lu to end", pid);
+                WaitForSingleObject(h, INFINITE);
+                CloseHandle(h);
+            }
+        // the game started again meanwhile, or the desktop app is still open: wait for those too (up to a day)
+        for (int i = 0; i < 24 * 60 * 6 && (GameProcessIn(game) || !FindAppProcesses(app.empty() ? DefaultInstallDir() : app).empty()); i++) {
+            if (i == 0) Say("waiting for Dirt Town and Foreman's app to close");
+            Sleep(10000);
+        }
+        Sleep(1500);   // let the game's files go
+    }
 
     if (g_args.uninstall) {
         if (app.empty() && registry) app = P(RegGet("InstallDir"));
@@ -1040,11 +1063,25 @@ int RunSilent() {
         o.nxm = !g_args.noNxm && registry;
         o.startMenu = !g_args.noShortcuts;
         o.desktop = !g_args.noShortcuts && g_args.desktopShortcut;
-        o.touchShortcuts = !g_args.noShortcuts;
+        o.touchShortcuts = !g_args.noShortcuts && !g_args.update;   // an update leaves the player's shortcuts as they are
+        if (g_args.update) {
+            std::error_code e;
+            o.startMenu = fs::exists(StartMenuShortcut(), e);       // refreshed only where the player still has one
+            o.desktop = fs::exists(DesktopShortcut(), e);
+        }
         g_job.Start([o](Progress& p) { RunInstall(o, p); });
     }
     g_job.Join();
     if (g_job.state != 2) return g_job.accessDenied ? 5 : 1;
+    if (g_args.update && g_args.relaunch) {
+        fs::path exe = (app.empty() ? DefaultInstallDir() : app) / kAppExeName;
+        STARTUPINFOW si{sizeof si};
+        PROCESS_INFORMATION pi{};
+        std::wstring cmd = L"\"" + exe.wstring() + L"\" --updated";
+        if (CreateProcessW(exe.c_str(), cmd.data(), nullptr, nullptr, FALSE, 0, nullptr, exe.parent_path().c_str(), &si, &pi)) {
+            CloseHandle(pi.hThread); CloseHandle(pi.hProcess);
+        }
+    }
     return 0;
 }
 
@@ -1546,10 +1583,10 @@ void PageGame() {
     bool valid = IsGameDir(GamePathFromUi());
     if (valid) {
         ImGui::PushStyleColor(ImGuiCol_Text, col::good);
-        ImGui::TextUnformatted("✓ dirttown.exe found");
+        ImGui::TextUnformatted("âœ“ dirttown.exe found");
     } else {
         ImGui::PushStyleColor(ImGuiCol_Text, col::accent);
-        ImGui::TextUnformatted(ui.gamePath[0] ? "✗ No dirttown.exe in this folder" : "Choose a folder");
+        ImGui::TextUnformatted(ui.gamePath[0] ? "âœ— No dirttown.exe in this folder" : "Choose a folder");
     }
     ImGui::PopStyleColor();
     ImGui::Dummy(ImVec2(0, 8 * S));
@@ -1635,7 +1672,7 @@ void PageDone() {
     Heading("All set");
     for (auto& l : g_summary.lines) {
         ImGui::PushStyleColor(ImGuiCol_Text, col::good);
-        ImGui::TextUnformatted("✓");
+        ImGui::TextUnformatted("âœ“");
         ImGui::PopStyleColor();
         ImGui::SameLine();
         ImGui::TextWrapped("%s", l.c_str());
