@@ -49,6 +49,7 @@
 #include <thread>
 #include <vector>
 
+#include "../core/http.h"
 #include "../core/json.h"
 #include "../core/platform.h"
 #include "../core/util.h"
@@ -66,7 +67,7 @@ using namespace dtmm;
 
 namespace {
 
-constexpr const char* kBundledLoaderFallback = "1.2.1";   // Foreman Mod Loader (our version.dll proxy)
+constexpr const char* kBundledLoaderFallback = "1.2.3";   // Foreman Mod Loader (our version.dll proxy)
 constexpr const wchar_t* kUninstallExeName = L"Uninstall Foreman.exe";
 constexpr const wchar_t* kOldUninstallExeName = L"Uninstall Dirt Town Mod Manager.exe";   // before the rename
 constexpr const char* kShownName = "Foreman - Dirt Town Mod Manager";
@@ -357,6 +358,48 @@ bool LoadPayloadBlob(const uint8_t* p, size_t n, std::string& err) {
     return ParseBody(body.data(), body.size(), err);
 }
 
+// Opened from inside the zip (Explorer runs it from %TEMP%\Temp1_<name>.zip\..., 7-Zip from 7zO..., WinRAR from
+// Rar$EX...): Windows hands it none of its other files.
+bool RunningFromZip() {
+    std::wstring p = ExePath().wstring();
+    std::transform(p.begin(), p.end(), p.begin(), ::towlower);
+    return p.find(L".zip\\") != std::wstring::npos || p.find(L"\\temp1_") != std::wstring::npos ||
+           p.find(L"\\7zo") != std::wstring::npos || p.find(L"\\rar$ex") != std::wstring::npos;
+}
+
+// The same release's files from finepointinteractive.com: used only when the ForemanSetup.exe in that download is
+// this very file (same SHA-256), so they can only be this release's.
+bool FetchPayloadFromSite(std::string& err) {
+    std::string url = std::string("https://finepointinteractive.com/projects/dirttown/foreman/download/Foreman-") + kVersion + ".zip";
+    {
+        // FOREMAN_SETUP_FILES_URL (tests): the release zip from a local test server
+        wchar_t t[512];
+        DWORD n = GetEnvironmentVariableW(L"FOREMAN_SETUP_FILES_URL", t, 512);
+        std::string test = n && n < 512 ? U(std::wstring(t, n)) : "";
+        if (StartsWith(test, "http://127.0.0.1:")) url = test;
+    }
+    fs::path dir = fs::temp_directory_path() / W(std::string("ForemanSetup-") + kVersion);
+    std::error_code ec;
+    RemoveTree(dir);
+    fs::create_directories(dir, ec);
+    fs::path zip = dir / L"Foreman.zip", files = dir / L"files";
+    std::string e;
+    Say("downloading this release's files from %s", url.c_str());
+    if (!HttpDownload(url, zip, {}, nullptr, nullptr, &e)) { err = "could not download them from finepointinteractive.com (" + e + ")"; return false; }
+    if (!ExtractArchive(zip, files, &e)) { err = "could not unpack the download (" + e + ")"; return false; }
+    std::string mine = Lower(Sha256FileHex(ExePath()));
+    for (auto it = fs::recursive_directory_iterator(files, ec); !ec && it != fs::recursive_directory_iterator(); it.increment(ec)) {
+        if (Lower(U(it->path().filename().wstring())) != "foremansetup.exe") continue;
+        fs::path beside = it->path().parent_path() / L"Foreman files";
+        if (Lower(Sha256FileHex(it->path())) == mine && fs::is_directory(beside / L"game", ec)) {
+            g_args.payloadDir = beside.wstring();
+            return true;
+        }
+    }
+    err = "the files on finepointinteractive.com are not this setup's release";
+    return false;
+}
+
 bool LoadPayload(std::string& err) {
     g_payload.clear();
     if (!g_args.payloadDir.empty()) {
@@ -388,7 +431,20 @@ bool LoadPayload(std::string& err) {
     HRSRC r = FindResourceW(nullptr, L"PAYLOAD", RT_RCDATA);
     HGLOBAL h = r ? LoadResource(nullptr, r) : nullptr;
     const uint8_t* p = h ? (const uint8_t*)LockResource(h) : nullptr;
-    if (!p) { err = "the \"Foreman files\" folder is missing: unzip the whole download, then run ForemanSetup.exe from it"; return false; }
+    if (!p) {
+        // no files beside it (opened inside the zip, or only the exe copied): fetch this release's files once
+        static bool tried = false;
+        std::string fetchErr;
+        if (!tried) { tried = true; if (FetchPayloadFromSite(fetchErr)) return LoadPayload(err); }
+        if (RunningFromZip())
+            err = "You opened ForemanSetup.exe inside the zip, so Windows gave it none of its other files (and they could not be "
+                  "downloaded: " + fetchErr + "). Right-click the zip, choose Extract All, then run ForemanSetup.exe from the "
+                  "folder it makes.";
+        else
+            err = "The \"Foreman files\" folder is not next to ForemanSetup.exe (and the files could not be downloaded: " + fetchErr +
+                  "). Unzip the whole download, then run ForemanSetup.exe from that folder.";
+        return false;
+    }
     return LoadPayloadBlob(p, SizeofResource(nullptr, r), err);
 }
 
@@ -1753,7 +1809,7 @@ bool Frame(const host::Fonts& fonts, float dpi) {
     ImGui::BeginChild("content", ImVec2(ImGui::GetWindowWidth() - 2 * margin, contentH), ImGuiChildFlags_None,
                       g_page == kInstall || g_page == kUninstalling ? ImGuiWindowFlags_NoScrollbar : 0);
     if (!ui.payloadError.empty() && !g_args.uninstall) {
-        Heading("This setup is damaged");
+        Heading(RunningFromZip() ? "Unzip Foreman first" : "Setup can't find its files");
         Callout(1, ui.payloadError.c_str());
     } else {
         switch (g_page) {
@@ -1877,7 +1933,7 @@ int RunUi() {
         g_page = kUninstallOptions;
     } else {
         std::string err;
-        if (!LoadPayload(err)) ui.payloadError = "Setup can't read its files: " + err + ". Download it again.";
+        if (!LoadPayload(err)) ui.payloadError = err;
         ui.installDir = g_args.installDir.empty() ? DefaultInstallDir() : fs::path(g_args.installDir);
         if (!g_args.game.empty()) {
             snprintf(ui.gamePath, sizeof ui.gamePath, "%s", U(std::wstring(g_args.game)).c_str());

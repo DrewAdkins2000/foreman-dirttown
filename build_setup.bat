@@ -74,13 +74,13 @@ rem ---- 4. compile + link
 echo [4/4] %OUTEXE%
 cl %CFLAGS% /MP /I"%IMGUI%" /I"%IMGUI%\backends" /Fo"%OBJ%\\" /Fe"%OUTEXE%" ^
   "%ROOT%\src\setup\setup_main.cpp" "%ROOT%\src\host\dx11_host.cpp" ^
-  "%ROOT%\src\core\util.cpp" "%ROOT%\src\core\json.cpp" "%ROOT%\src\core\platform.cpp" ^
+  "%ROOT%\src\core\util.cpp" "%ROOT%\src\core\json.cpp" "%ROOT%\src\core\platform.cpp" "%ROOT%\src\core\http.cpp" ^
   "%IMGUI%\imgui.cpp" "%IMGUI%\imgui_draw.cpp" "%IMGUI%\imgui_tables.cpp" "%IMGUI%\imgui_widgets.cpp" ^
   "%IMGUI%\backends\imgui_impl_win32.cpp" "%IMGUI%\backends\imgui_impl_dx11.cpp" ^
   "%OBJ%\setup.res" ^
   /link /SUBSYSTEM:WINDOWS /MANIFEST:NO /OPT:REF /OPT:ICF ^
   d3d11.lib dxgi.lib d3dcompiler.lib user32.lib gdi32.lib shell32.lib ole32.lib oleaut32.lib uuid.lib ^
-  advapi32.lib shlwapi.lib version.lib crypt32.lib bcrypt.lib cabinet.lib windowscodecs.lib dwmapi.lib imm32.lib ^
+  advapi32.lib shlwapi.lib version.lib crypt32.lib bcrypt.lib cabinet.lib winhttp.lib windowscodecs.lib dwmapi.lib imm32.lib ^
   >"%OBJ%\setup_build.log" 2>&1
 if errorlevel 1 ( type "%OBJ%\setup_build.log" & goto :fail )
 findstr /i /c:"warning" "%OBJ%\setup_build.log"

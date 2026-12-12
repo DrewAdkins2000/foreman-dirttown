@@ -519,6 +519,45 @@ std::string Sha256FileHex(const fs::path& file) {
     return r;
 }
 
+bool ArchiveLooksComplete(const fs::path& file) {
+    FILE* f = _wfopen(file.c_str(), L"rb");
+    if (!f) return false;
+    _fseeki64(f, 0, SEEK_END);
+    int64_t size = _ftelli64(f);
+    auto readAt = [&](int64_t at, size_t n) {
+        std::string b(n, '\0');
+        _fseeki64(f, at, SEEK_SET);
+        b.resize(fread(b.data(), 1, n, f));
+        return b;
+    };
+    bool ok = true;
+    std::string head = readAt(0, 32);
+    if (size <= 0) ok = false;
+    else if (head.compare(0, 2, "PK") == 0) {
+        // zip: the end-of-central-directory record (PK 5 6) in the last 64 KB, its directory inside the file
+        int64_t from = std::max<int64_t>(0, size - 65557);
+        std::string tail = readAt(from, (size_t)(size - from));
+        size_t at = tail.rfind(std::string("PK\x05\x06", 4));
+        ok = at != std::string::npos && at + 22 <= tail.size();
+        if (ok) {
+            uint32_t cdSize = *(const uint32_t*)(tail.data() + at + 12), cdOff = *(const uint32_t*)(tail.data() + at + 16);
+            ok = cdOff == 0xFFFFFFFF || (int64_t)cdOff + cdSize <= from + (int64_t)at;   // zip64 (0xFFFFFFFF): trust the record
+        }
+    } else if (head.size() >= 32 && head.compare(0, 6, std::string("7z\xBC\xAF\x27\x1C", 6)) == 0) {
+        // 7z: the start header points at the end header; both are written last
+        uint64_t off = *(const uint64_t*)(head.data() + 12), n = *(const uint64_t*)(head.data() + 20);
+        ok = (off || n) && 32 + off + n <= (uint64_t)size;
+    } else if (head.compare(0, 6, "Rar!\x1A\x07") == 0) {
+        // rar 5 / rar 4: the end-of-archive block is the file's last bytes
+        std::string tail = readAt(std::max<int64_t>(0, size - 32), 32);
+        bool rar5 = head.size() > 6 && head[6] == '\x01';
+        ok = rar5 ? tail.find(std::string("\x1D\x77\x56\x51\x03\x05\x04\x00", 8)) != std::string::npos
+                  : tail.find(std::string("\xC4\x3D\x7B\x00\x40\x07\x00", 7)) != std::string::npos;
+    }
+    fclose(f);
+    return ok;
+}
+
 // ------------------------------------------------------------------------------------------------ log
 static std::mutex g_logMu;
 static std::deque<std::string> g_recent;
