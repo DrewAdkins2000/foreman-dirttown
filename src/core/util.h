@@ -12,7 +12,7 @@ namespace dtmm {
 namespace fs = std::filesystem;
 
 constexpr const char* kProductName = "Foreman - Dirt Town Mod Manager";
-constexpr const char* kVersion = "1.3.2";
+constexpr const char* kVersion = "1.3.3";
 constexpr const char* kGameDomain = "dirttown";
 constexpr int kGameId = 11121;                 // Nexus Mods' id for Dirt Town
 constexpr int kSteamAppId = 5275590;

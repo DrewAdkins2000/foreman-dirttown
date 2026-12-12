@@ -2,7 +2,7 @@
 # up to date. dt_modmanager.dll (this folder) draws its window with the game's own Dear ImGui on the loader's frame
 # event; it never patches the game. The desktop app (Start menu: Foreman - Dirt Town Mod Manager) does the same outside the game.
 name = "Foreman - Dirt Town Mod Manager"
-version = "1.3.2"
+version = "1.3.3"
 author = "Foreman"
 description = "Browse Nexus Mods in the game, one-click installs, switch mods on and off, automatic updates. Press Ctrl+M in the game; F10 in a site opens the spawner."
 loader = "2.0"

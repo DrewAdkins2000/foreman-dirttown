@@ -1,7 +1,7 @@
 ﻿#include <winver.h>
 1 VERSIONINFO
-FILEVERSION 1,3,2,0
-PRODUCTVERSION 1,3,2,0
+FILEVERSION 1,3,3,0
+PRODUCTVERSION 1,3,3,0
 FILEOS VOS_NT_WINDOWS32
 FILETYPE VFT_DLL
 BEGIN
@@ -11,11 +11,11 @@ BEGIN
     BEGIN
       VALUE "CompanyName", "Foreman"
       VALUE "FileDescription", "Foreman - Dirt Town Mod Manager, in the game"
-      VALUE "FileVersion", "1.3.2"
+      VALUE "FileVersion", "1.3.3"
       VALUE "InternalName", "dt_modmanager"
       VALUE "OriginalFilename", "dt_modmanager.dll"
       VALUE "ProductName", "Foreman - Dirt Town Mod Manager"
-      VALUE "ProductVersion", "1.3.2"
+      VALUE "ProductVersion", "1.3.3"
       VALUE "LegalCopyright", "Copyright (c) 2026 Finepoint Interactive. All rights reserved."
     END
   END
