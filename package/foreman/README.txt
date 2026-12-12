@@ -1,4 +1,4 @@
-FOREMAN MOD LOADER 1.1.1  (part of Foreman - Dirt Town Mod Manager)
+FOREMAN MOD LOADER 1.1.2  (part of Foreman - Dirt Town Mod Manager)
 
 One file, version.dll, next to dirttown.exe. It loads Dirt Town mods and changes nothing in the game's own
 files. Foreman's installer puts it in place and keeps it up to date.
@@ -17,6 +17,11 @@ WHAT IT DOES AT EVERY START
   * The spawner: finds the game's own "spawn beside" routine and the site's step by themselves (no address pinned
     to a game build) and puts machines beside the player there. "spawner: ready" in foreman.log when it is on.
   * A free mouse in a site for windows that ask for it (FreeMouse): the cursor is let go, the camera stays still.
+  * Game updates: every hook finds its place by itself, more than one way, so a new Dirt Town build needs no Foreman
+    update in most cases. When something is still not found, Foreman asks finepointinteractive.com once for that
+    build's fix-up file (projects/dirttown/foreman/compat/<build>.json: addresses and numbers only, checked against
+    the game before use; only the build id is sent) and keeps it in mods\.foreman\compat. What it found is in
+    mods\.foreman\health.json and on the last "health:" line of foreman.log.
 
 WHAT TO EXPECT FROM MODS MADE FOR THE DIRT TOWN MOD LOADER
   Their files, maps, settings, keys, windows (frame event) and HookCall work. Events inside the game's own

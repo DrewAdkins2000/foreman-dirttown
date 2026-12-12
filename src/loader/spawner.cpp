@@ -233,35 +233,55 @@ void SpawnerNoteFile(const std::string& rel) {
     g_classes.insert(name);
 }
 
+// The spawn routine, the site's step and the call of the step from the fix-up file (all checked against the game).
+static bool SpawnerFromCompat(const Image& im, uint8_t** spawn, uint8_t** step, uint8_t** call) {
+    uint32_t sp = CompatRva("spawner", "spawn_rva"), st = CompatRva("spawner", "step_rva"), ca = CompatRva("spawner", "step_call_rva");
+    if (!sp || !st || !ca) return false;
+    uint8_t* c = im.base + ca;
+    bool ok = IsFunctionStart(sp) && IsFunctionStart(st) && c[0] == 0xE8 && c + 5 + *(int32_t*)(c + 1) == im.base + st;
+    if (!ok) { Log("compat: the spawner's addresses do not match this game: not used"); return false; }
+    *spawn = im.base + sp; *step = im.base + st; *call = c;
+    return true;
+}
+
 void SetupSpawner() {
     Image im = Img();
     uint8_t* text = FindString(im, "spawn beside: %s asked of the host at tick %d");
     if (!text) text = FindString(im, "spawn beside: %s asked of the host");
     auto leas = text ? LeasOf(im, text) : std::vector<uint8_t*>{};
     uint8_t* spawn = leas.size() == 1 ? FunctionOf(leas[0]) : nullptr;
-    if (!spawn) {
-        g_status = "the game's spawn routine was not found on this game version";
-        Log("spawner: off: the game's \"spawn beside\" routine was not found (text %s, %zu use(s))", text ? "found" : "missing", leas.size());
-        return;
-    }
-    // its callers, and the step that calls two or more of them
-    std::set<uint8_t*> callers;
-    for (auto c : CallsTo(im, spawn)) if (auto f = FunctionOf(c)) callers.insert(f);
-    std::map<uint8_t*, std::set<uint8_t*>> stepOf;
-    for (auto c : callers)
-        for (auto call : CallsTo(im, c))
-            if (auto f = FunctionOf(call)) stepOf[f].insert(c);
     uint8_t* step = nullptr;
-    for (auto& kv : stepOf)
-        if (kv.second.size() >= 2) {
-            if (step) { step = nullptr; break; }        // two candidates: not sure which, stay off
-            step = kv.first;
+    std::vector<uint8_t*> stepCalls;
+    std::string how = "ok";
+    if (spawn) {
+        // its callers, and the step that calls two or more of them
+        std::set<uint8_t*> callers;
+        for (auto c : CallsTo(im, spawn)) if (auto f = FunctionOf(c)) callers.insert(f);
+        std::map<uint8_t*, std::set<uint8_t*>> stepOf;
+        for (auto c : callers)
+            for (auto call : CallsTo(im, c))
+                if (auto f = FunctionOf(call)) stepOf[f].insert(c);
+        for (auto& kv : stepOf)
+            if (kv.second.size() >= 2) {
+                if (step) { step = nullptr; break; }        // two candidates: not sure which
+                step = kv.first;
+            }
+        if (step) stepCalls = CallsTo(im, step);
+        if (!step || stepCalls.empty())
+            Log("spawner: the site's step was not found by itself (%zu caller(s) of the spawn routine)", callers.size());
+    } else {
+        Log("spawner: the game's \"spawn beside\" routine was not found by itself (text %s, %zu use(s))", text ? "found" : "missing", leas.size());
+    }
+    if (!spawn || !step || stepCalls.empty()) {
+        uint8_t *sp = nullptr, *st = nullptr, *ca = nullptr;
+        if (SpawnerFromCompat(im, &sp, &st, &ca)) { spawn = sp; step = st; stepCalls = {ca}; how = "remote"; }
+        else {
+            g_spawn = nullptr;
+            g_status = "the game's spawn routine was not found on this game version";
+            SetHealth([](Health& h) { h.spawner = "off"; if (h.compat.empty()) h.compat = "missing"; });
+            Log("spawner: off on this game version");
+            return;
         }
-    auto stepCalls = step ? CallsTo(im, step) : std::vector<uint8_t*>{};
-    if (!step || stepCalls.empty()) {
-        g_status = "the site's step was not found on this game version";
-        Log("spawner: off: the site's step was not found (%zu caller(s) of the spawn routine, %zu call(s) of the step)", callers.size(), stepCalls.size());
-        return;
     }
     g_spawn = (SpawnFn)spawn;
     int hooked = 0;
@@ -276,11 +296,14 @@ void SetupSpawner() {
     if (!hooked || !g_stepOrig) {
         g_spawn = nullptr;
         g_status = "the site's step could not be hooked";
+        SetHealth([](Health& h) { h.spawner = "off"; });
         Log("spawner: off: the call of the site's step could not be hooked");
         return;
     }
     g_status.clear();
-    Log("spawner: ready (spawn beside +0x%llx, step +0x%llx)", (unsigned long long)(spawn - im.base), (unsigned long long)(step - im.base));
+    SetHealth([&](Health& h) { h.spawner = how; });
+    Log("spawner: ready (spawn beside +0x%llx, step +0x%llx%s)", (unsigned long long)(spawn - im.base), (unsigned long long)(step - im.base),
+        how == "remote" ? ", from the fix-up file" : "");
 }
 
 // ---------------------------------------------------------------- the API's side (any thread)

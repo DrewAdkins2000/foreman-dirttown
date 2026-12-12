@@ -364,6 +364,7 @@ static uintptr_t __fastcall ReadHook(const GccString* path, void* out) {
         size_t at = l.rfind("/data/");
         if (at != std::string::npos) {
             std::string rel = l.substr(at + 6);
+            g_dataReads++;
             SpawnerNoteFile(rel);
             std::string alt;
             {
@@ -437,8 +438,27 @@ static void WriteAbsJump(uint8_t* at, const void* to) {
 
 static void HookReader() {
     // push r15 r14 r13 r12 rbp rdi rsi rbx; sub rsp, imm32; lea rdi,[rsp+imm32]; mov r12,rcx; lea rsi,[rsp+imm8]; mov rbx,rdx
-    uint8_t* fn = FindPattern("41 57 41 56 41 55 41 54 55 57 56 53 48 81 EC ?? ?? 00 00 48 8D BC 24 ?? ?? 00 00 49 89 CC 48 8D 74 24 ?? 48 89 D3");
-    if (!fn) { Log("the game's file reader was not found on this build: data file overrides are off (code mods and maps still load)"); return; }
+    // FOREMAN_TEST_SKIP_PATTERN=1 (a test): as on a game build where the exact bytes changed
+    bool skip = GetEnvironmentVariableW(L"FOREMAN_TEST_SKIP_PATTERN", nullptr, 0) > 0;
+    uint8_t* fn = skip ? nullptr : FindPattern("41 57 41 56 41 55 41 54 55 57 56 53 48 81 EC ?? ?? 00 00 48 8D BC 24 ?? ?? 00 00 49 89 CC 48 8D 74 24 ?? 48 89 D3");
+    std::string how = "pattern";
+    if (!fn) {
+        int callers = 0;
+        fn = FindReaderByShape(&callers);
+        how = "shape";
+        if (fn) Log("file reader: found by its shape (called from %d places)", callers);
+    }
+    if (!fn) {
+        uint32_t rva = CompatRva("reader", "rva");
+        static const uint8_t prologue[] = {0x41, 0x57, 0x41, 0x56, 0x41, 0x55, 0x41, 0x54, 0x55, 0x57, 0x56, 0x53, 0x48, 0x81, 0xEC};
+        if (rva && IsFunctionStart(rva) && memcmp(S().base + rva, prologue, sizeof prologue) == 0) { fn = S().base + rva; how = "remote"; }
+        else if (rva) Log("compat: reader.rva +0x%x is not the expected function start: not used", rva);
+    }
+    if (!fn) {
+        SetHealth([](Health& h) { h.reader = "off"; if (h.compat.empty()) h.compat = "missing"; });
+        Log("the game's file reader was not found on this build: data file overrides are off (code mods and maps still load)");
+        return;
+    }
     const size_t stolen = 19;   // the eight pushes (12 bytes) and sub rsp, imm32 (7): no rip-relative bytes
     auto tramp = (uint8_t*)VirtualAlloc(nullptr, 64, MEM_COMMIT | MEM_RESERVE, PAGE_EXECUTE_READWRITE);
     if (!tramp) return;
@@ -452,7 +472,8 @@ static void HookReader() {
     VirtualProtect(fn, stolen, old, &old);
     FlushInstructionCache(GetCurrentProcess(), fn, stolen);
     S().readerHooked = true;
-    Log("file reader hooked at dirttown.exe+0x%llx", (unsigned long long)(fn - S().base));
+    SetHealth([&](Health& h) { h.reader = how; });
+    Log("file reader hooked at dirttown.exe+0x%llx (%s)", (unsigned long long)(fn - S().base), how.c_str());
 }
 
 // ------------------------------------------------------------------------------------------------ maps, machines
@@ -477,8 +498,15 @@ static void CopyIntoProfiles() {
     dtmm::ReadFileText(record, old);
     std::set<std::string> before, now;
     for (auto& l : dtmm::Split(dtmm::Replace(old, "\r", ""), '\n')) if (!l.empty()) before.insert(l);
-    int officialFormat = 2;
-    { std::string v; if (SettingValue("foreman", "official format", v)) officialFormat = atoi(v.c_str()); if (officialFormat <= 0) officialFormat = 2; }
+    // the game's own mod format: what the game says it reads, else a number in the settings (older installs saved 2
+    // there), else the fix-up file, else 2
+    int officialFormat = OfficialFormatOfGame();
+    std::string from = officialFormat > 0 ? "game" : "";
+    if (!officialFormat) { std::string v; if (SettingValue("foreman", "official format", v) && atoi(v.c_str()) > 0) { officialFormat = atoi(v.c_str()); from = "setting"; } }
+    if (!officialFormat && (officialFormat = CompatInt("game", "official_format")) > 0) from = "remote";
+    if (!officialFormat) { officialFormat = 2; from = "default"; }
+    SetHealth([&](Health& h) { h.format = officialFormat; h.formatFrom = from; });
+    Log("game: reads mods in its own format %d (%s)", officialFormat, from.c_str());
     auto profiles = Profiles();
     for (auto& m : s.mods) {
         if (!m.loaded) continue;
@@ -632,7 +660,7 @@ static void Start() {
         Mod self;
         self.folder = "foreman";
         self.name = "Foreman Mod Loader";
-        self.settings = {{"official format", "2", "The game's own mod format that machines in mods' official folders must have to be copied (the game reads 2 since December 9)."},
+        self.settings = {{"official format", "auto", "The game's own mod format that machines in mods' official folders must have to be copied. auto: the one the game says it reads."},
                          {"show notes", "true", "true: notes from Foreman and mods at the top of the screen."}};
         g_settingRows["foreman"] = self.settings;
         WriteIni(self);
@@ -657,6 +685,17 @@ static void Start() {
         }
     }
     StartFrameHook();
+    {
+        HANDLE t = CreateThread(nullptr, 0, [](void*) -> DWORD {
+            Sleep(90 * 1000);
+            SetHealth([](Health& h) { h.reads = g_dataReads.load(); });
+            Log("health: reader %s (%d data reads), game UI %s, spawner %s, mod format %d (%s)%s", HealthNow().reader.c_str(), HealthNow().reads,
+                HealthNow().ui.c_str(), HealthNow().spawner.c_str(), HealthNow().format, HealthNow().formatFrom.c_str(),
+                HealthNow().compat.empty() ? "" : (", fix-up file " + HealthNow().compat).c_str());
+            return 0;
+        }, nullptr, 0, nullptr);
+        if (t) CloseHandle(t);
+    }
     int loaded = 0;
     for (auto& m : s.mods) if (m.loaded) loaded++;
     Log("ready: %d mod(s), %d code mod DLL(s)", loaded, s.codeMods);

@@ -45,7 +45,7 @@ link /nologo /DLL /DEBUG /OPT:REF /OPT:ICF /OUT:build\out\dt_modmanager.dll /PDB
 
 echo == Foreman (version.dll)
 if not exist build\obj\loader mkdir build\obj\loader
-cl %CXXFLAGS% %GAMECFG% /Isrc\loader /c /Fobuild\obj\loader\ /Fdbuild\obj\loader\ src\loader\loader.cpp src\loader\frame.cpp src\loader\api.cpp src\loader\spawner.cpp src\loader\mouse.cpp || goto :fail
+cl %CXXFLAGS% %GAMECFG% /Isrc\loader /c /Fobuild\obj\loader\ /Fdbuild\obj\loader\ src\loader\loader.cpp src\loader\frame.cpp src\loader\api.cpp src\loader\spawner.cpp src\loader\mouse.cpp src\loader\compat.cpp || goto :fail
 rc /nologo /fo build\obj\loader\version.res src\loader\version.rc || goto :fail
 link /nologo /DLL /DEBUG /OPT:REF /OPT:ICF /DEF:src\loader\version.def /OUT:build\out\version.dll /PDB:build\out\foreman.pdb build\obj\loader\*.obj build\obj\loader\version.res build\obj\core\util.obj build\obj\core\json.obj build\obj\core\modlib.obj build\obj\imgui_game\*.obj %LIBS% || goto :fail
 

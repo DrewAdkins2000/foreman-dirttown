@@ -295,11 +295,22 @@ bool MoveReplace(const fs::path& from, const fs::path& to, std::string* err) {
         if (!RemoveTree(to, err)) return false;
     }
     fs::create_directories(to.parent_path(), ec);
-    if (MoveFileExW(from.c_str(), to.c_str(), MOVEFILE_REPLACE_EXISTING | MOVEFILE_COPY_ALLOWED | MOVEFILE_WRITE_THROUGH)) return true;
-    DWORD e = GetLastError();
-    // folders across volumes: copy then delete
-    if (e == ERROR_NOT_SAME_DEVICE || (fs::is_directory(from, ec) && e != ERROR_SHARING_VIOLATION && e != ERROR_ACCESS_DENIED)) {
-        if (CopyTree(from, to, err)) { RemoveTree(from, nullptr); return true; }
+    bool dir = fs::is_directory(from, ec);
+    DWORD e = 0;
+    // Antivirus (Windows Defender) reads files just unpacked from a download, and a folder with a file open cannot be
+    // moved: "Access is denied" or "in use" for a moment. Try again for a few seconds, then copy instead of moving.
+    for (int attempt = 0; attempt < 12; attempt++) {
+        if (MoveFileExW(from.c_str(), to.c_str(), MOVEFILE_REPLACE_EXISTING | MOVEFILE_COPY_ALLOWED | MOVEFILE_WRITE_THROUGH)) return true;
+        e = GetLastError();
+        if (e != ERROR_ACCESS_DENIED && e != ERROR_SHARING_VIOLATION && e != ERROR_LOCK_VIOLATION) break;
+        Sleep(attempt < 4 ? 250 : 500);
+    }
+    if (dir || e == ERROR_NOT_SAME_DEVICE) {
+        std::string copyErr;
+        if (CopyTree(from, to, &copyErr)) { RemoveTree(from, nullptr); return true; }
+        RemoveTree(to, nullptr);   // no half-copied mod left behind
+        if (err) *err = copyErr.empty() ? WinErr(e) : copyErr;
+        SetLastError(e ? e : ERROR_ACCESS_DENIED);
         return false;
     }
     if (err) *err = WinErr(e);

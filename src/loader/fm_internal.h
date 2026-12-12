@@ -3,7 +3,9 @@
 // one).
 #pragma once
 #include <cstdint>
+#include <atomic>
 #include <filesystem>
+#include <functional>
 #include <map>
 #include <mutex>
 #include <string>
@@ -16,7 +18,7 @@ namespace fm {
 namespace fs = std::filesystem;
 
 constexpr const char* kName = "Foreman Mod Loader";
-constexpr const char* kVersion = "1.1.1";
+constexpr const char* kVersion = "1.1.2";
 constexpr const char* kCompatVersion = "2.3.1";   // the Dirt Town Mod Loader API level it answers to (MLApi v5)
 
 struct Setting { std::string name, def, help; };
@@ -66,6 +68,27 @@ bool ModIsLoaded(const std::string& folder);
 int HookCallImpl(const char* mod, uint32_t site, uint32_t target, void* fn, void** orig);
 
 std::vector<std::filesystem::path> Profiles();   // the game's player profiles (%APPDATA%\Dirt Town\<id>)
+
+// compat.cpp: keeping Foreman working across game updates
+struct Health {
+    std::string reader = "off";      // how the file reader was found: "pattern", "shape", "remote", "off"
+    int reads = 0;                   // data files the game read through it in the first minute and a half
+    std::string ui = "starting";     // "ok", "imgui <version>" (not the 1.92.9 Foreman is built with), "off"
+    std::string spawner = "off";     // "ok", "remote", "off"
+    int format = 0;                  // the game's own mod format
+    std::string formatFrom;          // "game", "remote", "setting", "default"
+    std::string compat;              // "" none needed, "used", "missing"
+};
+Health& HealthNow();
+void SetHealth(const std::function<void(Health&)>& fn);
+void WriteHealth();
+uint8_t* FindReaderByShape(int* callers);
+int OfficialFormatOfGame();
+std::string ImGuiVersionOfGame(int* num);
+bool IsFunctionStart(uint32_t rva);
+uint32_t CompatRva(const char* section, const char* key);   // 0: none
+int CompatInt(const char* section, const char* key);
+extern std::atomic<int> g_dataReads;
 
 // mouse.cpp
 void SetupMouse();

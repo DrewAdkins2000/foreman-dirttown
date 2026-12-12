@@ -807,6 +807,15 @@ bool ModLibrary::Uninstall(const std::string& folder, bool gameRunning, std::str
     return ok;
 }
 
+// After "Access is denied": what the player can do about it.
+static std::string DeniedHint(unsigned long winErr, const fs::path& mods) {
+    if (winErr != ERROR_ACCESS_DENIED && winErr != ERROR_SHARING_VIOLATION) return "";
+    return " Windows did not let Foreman write to " + U(mods.wstring()) +
+           ". If your antivirus blocked it, allow Foreman (or the mod's folder) and press RETRY; if it happens every time, "
+           "the game folder may be read-only for your account: right-click it, Properties > Security, and give your "
+           "account Modify.";
+}
+
 InstallResult ModLibrary::InstallStaged(const fs::path& staged, const std::string& suggestedName, const NexusLink& link, bool gameRunning) {
     InstallResult r;
     ArchivePlan plan = PlanArchive(staged, suggestedName.empty() ? "mod" : suggestedName);
@@ -876,7 +885,10 @@ InstallResult ModLibrary::InstallStaged(const fs::path& staged, const std::strin
         std::string err;
         bool exists = fs::exists(target, ec);
         if (!exists) {
-            if (!MoveReplace(item.src, target, &err)) { r.error = "Could not install " + name + ": " + err; return r; }
+            if (!MoveReplace(item.src, target, &err)) {
+                r.error = "Could not install " + name + ": " + err + DeniedHint(GetLastError(), mods);
+                return r;
+            }
         } else {
             // update: old copy to backups (keeps the two latest), new one in its place
             fs::path bakDir = DataDir() / L"backups";
@@ -885,7 +897,7 @@ InstallResult ModLibrary::InstallStaged(const fs::path& staged, const std::strin
             if (MoveFileExW(target.c_str(), bak.c_str(), MOVEFILE_COPY_ALLOWED)) {
                 if (!MoveReplace(item.src, target, &err)) {
                     MoveFileExW(bak.c_str(), target.c_str(), 0);   // put the old one back
-                    r.error = "Could not install " + name + ": " + err;
+                    r.error = "Could not install " + name + ": " + err + DeniedHint(GetLastError(), mods);
                     return r;
                 }
                 // prune old backups of this mod

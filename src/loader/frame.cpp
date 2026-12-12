@@ -257,13 +257,27 @@ static LRESULT CALLBACK GetMsgProc(int code, WPARAM w, LPARAM l) {
 }
 
 static DWORD WINAPI FrameThread(void*) {
+    // Foreman's windows use the game's Dear ImGui directly, so both must be the same version: on another one they stay
+    // off (the game and the mods' files still work) instead of reading the game's memory with the wrong layout.
+    int gameNum = 0;
+    std::string gameVer = ImGuiVersionOfGame(&gameNum);
+    if (gameNum && gameNum != IMGUI_VERSION_NUM) {
+        SetHealth([&](Health& h) { h.ui = "imgui " + gameVer; });
+        Log("game UI: the game uses Dear ImGui %s (%d), Foreman is built with %s (%d): windows and notes on screen stay off until a Foreman update",
+            gameVer.c_str(), gameNum, IMGUI_VERSION, IMGUI_VERSION_NUM);
+        return 0;
+    }
     ULONGLONG start = GetTickCount64();
     ImGuiContext* ctx = nullptr;
     while (!ctx && GetTickCount64() - start < 5 * 60 * 1000) {
         Sleep(250);
         ctx = FindContext();
     }
-    if (!ctx) { Log("game UI: the game's Dear ImGui context was not found (another ImGui version?): no frame events, no notes on screen"); return 0; }
+    if (!ctx) {
+        SetHealth([](Health& h) { h.ui = "off"; });
+        Log("game UI: the game's Dear ImGui context was not found (another ImGui version?): no frame events, no notes on screen");
+        return 0;
+    }
     g_ctx = ctx;
     Log("game UI: Dear ImGui context at %p (found by its own layout, no game address)", (void*)ctx);
     HWND wnd = nullptr;
@@ -278,6 +292,7 @@ static DWORD WINAPI FrameThread(void*) {
     if (g_msgHook) { UnhookWindowsHookEx(g_msgHook); g_msgHook = nullptr; }
     if (!g_installed.load()) { Log("game UI: could not reach the game's UI thread: no frame events"); return 0; }
     S().frameHooked = true;
+    SetHealth([](Health& h) { h.ui = "ok"; });
     Log("game UI: frame events on (main menu and sites)");
     int loaded = 0;
     for (auto& m : S().mods) if (m.loaded) loaded++;

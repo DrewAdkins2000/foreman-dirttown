@@ -1128,6 +1128,15 @@ void Manager::checkIn() {
     if (!li.gameVersion.empty()) b.set("gameVersion", li.gameVersion);
     if (!li.gameBuild.empty()) b.set("gameBuild", li.gameBuild);
     if (!li.steamBranch.empty()) b.set("branch", li.steamBranch);
+    // what the loader found in the game at its last start (mods\.foreman\health.json), so a game update that breaks
+    // something shows on the panel
+    {
+        std::string text;
+        if (ReadFileText(lib_.GameDir() / L"mods" / L".foreman" / L"health.json", text)) {
+            Json hj = Json::parse(text);
+            if (hj.isObject()) b.set("health", hj);
+        }
+    }
     std::vector<std::pair<std::string, std::string>> events;
     std::vector<int64_t> times;
     std::vector<int> acks;

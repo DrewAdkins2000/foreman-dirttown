@@ -1,4 +1,4 @@
-FOREMAN - DIRT TOWN MOD MANAGER 1.1.1
+FOREMAN - DIRT TOWN MOD MANAGER 1.1.2
 
 Browse, install, update and switch Dirt Town mods from Nexus Mods, in the game or from the desktop.
 
@@ -39,8 +39,9 @@ PRIVACY
   Foreman shares anonymous usage statistics with Finepoint Interactive (it is switched on at install; switch it off
   in the installer, or any time in Foreman: Settings > Privacy). Every minute while Foreman runs it sends: a random
   install number made on your computer (not linked to you or your accounts), the Foreman and game versions and Steam
-  branch, whether the game is on the main menu or in a site, which mods are switched on, and when mods are installed,
-  updated or removed. Finepoint sees the country your connection comes from; no IP address, name, Steam or Nexus
+  branch, whether the game is on the main menu or in a site, which mods are switched on, when mods are installed,
+  updated or removed, and whether Foreman's loader found its way around the game at its last start (so a game update
+  that breaks something is seen at once). Finepoint sees the country your connection comes from; no IP address, name, Steam or Nexus
   account is stored. Switching it off also deletes what Finepoint has for your install. Finepoint can send short
   messages back (news, update notices); they show as notes and stay listed in Settings.
 
