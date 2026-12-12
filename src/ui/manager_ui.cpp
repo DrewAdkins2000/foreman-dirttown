@@ -1234,6 +1234,10 @@ void DrawInstalled() {
         else if (Btn("CHECK FOR UPDATES")) M.CheckForUpdates(true);
         if (updates) { ImGui::SameLine(); if (Btn(Fmt("UPDATE ALL (%d)", updates).c_str(), Primary)) M.UpdateAll(); }
     }
+    if (!M.CheckingUpdates() && M.LastUpdateCheck()) {
+        std::string r = M.LastCheckResult();
+        if (!r.empty()) { Font f(FR(), 14.0f); Colored(updates ? kGreen : kMuted, (r + "  Checked " + FormatAgo(M.LastUpdateCheck()) + ".").c_str()); }
+    }
     {
         Font f(FR(), 15.0f);
         if (Btn("INSTALL FROM FILE...") && H->pickArchive) {
@@ -1630,7 +1634,7 @@ void DrawSettings() {
         int iv = s.checkIntervalMin;
         ImGui::SetNextItemWidth(200 * k);
         if (ImGui::SliderInt("Check every (minutes)", &iv, 10, 360)) M.UpdateSettings([&](Settings& x) { x.checkIntervalMin = iv; });
-        Colored(kMuted, ("Last check: " + (M.LastUpdateCheck() ? FormatAgo(M.LastUpdateCheck()) : std::string("not yet"))).c_str());
+        Colored(kMuted, ("Last check: " + (M.CheckingUpdates() ? std::string("checking now...") : M.LastUpdateCheck() ? FormatAgo(M.LastUpdateCheck()) + ". " + M.LastCheckResult() : std::string("not yet"))).c_str());
         ImGui::SameLine();
         if (Btn("CHECK NOW")) M.CheckForUpdates(true);
         ColoredWrapped(kMuted, "An update of a mod whose code is running is put in place when the game closes; its settings file is kept.");
@@ -1646,12 +1650,12 @@ void DrawSettings() {
         std::string line;
         ImU32 c = kMuted;
         if (u.state == "checking") line = "Checking for a new version...";
-        else if (u.state == "current") line = "Foreman " + std::string(kVersion) + " is the latest version.";
+        else if (u.state == "current") line = "Foreman " + std::string(kVersion) + " is the latest version (checked " + FormatAgo(u.checkedAt) + ").";
         else if (u.state == "downloading") line = "Downloading Foreman " + u.version + "...";
         else if (u.state == "ready") { line = "Foreman " + u.version + " is ready to install."; c = kGreen; }
         else if (u.state == "waiting") { line = "Foreman " + u.version + " installs when the game and this window are closed."; c = kGreen; }
-        else if (u.state == "failed") { line = "Could not update Foreman: " + u.error; c = kRed; }
-        else line = "Foreman " + std::string(kVersion) + ".";
+        else if (u.state == "failed") { line = "Could not update Foreman: " + u.error + (u.checkedAt ? " (checked " + FormatAgo(u.checkedAt) + ")" : ""); c = kRed; }
+        else line = "Foreman " + std::string(kVersion) + ". Not checked for a new version yet.";
         ColoredWrapped(c, line);
         if (!u.notes.empty() && (u.state == "ready" || u.state == "waiting")) ColoredWrapped(kMuted, u.notes);
         if (u.state == "ready" && !H->inGame) {

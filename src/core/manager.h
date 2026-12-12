@@ -162,7 +162,8 @@ public:
     std::vector<nexus::ModSummary> NexusIndex() const;
     bool FindNexusMod(int modId, nexus::ModSummary& out) const;
     int64_t LastUpdateCheck() const { return lastCheck_; }
-    bool CheckingUpdates() const { return checking_; }
+    bool CheckingUpdates() const { return checking_ || checkQueued_; }
+    std::string LastCheckResult() const { std::lock_guard<std::mutex> lk(mu_); return lastCheckResult_; }   // "All 5 mods are up to date."
     std::string LoaderLatestVersion() const;
     int UpdatesAvailable() const;                    // mods with an update (plus the loader)
     int64_t StateGeneration() const { return gen_.load(); }   // changes whenever something the UI shows changes
@@ -296,6 +297,8 @@ private:
     std::string loaderLatest_;
     std::atomic<int64_t> lastCheck_{0};
     std::atomic<bool> checking_{false};
+    std::atomic<bool> checkQueued_{false}, manualCheck_{false}, manualSelfCheck_{false};
+    std::string lastCheckResult_;
     std::atomic<bool> gameRunning_{false};
     std::atomic<int64_t> gen_{1};
 

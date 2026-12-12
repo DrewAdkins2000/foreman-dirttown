@@ -443,7 +443,11 @@ int Manager::UpdatesAvailable() const {
 }
 
 void Manager::CheckForUpdates(bool force) {
-    if (checking_) return;
+    if (checking_ || checkQueued_) return;
+    // shown as "Checking..." at once (the mod list may load first), and a pressed button always gets an answer
+    checkQueued_ = true;
+    if (force) manualCheck_ = true;
+    bump();
     post(0, [this, force] {
         if (force || NowUnix() - indexTime_ > 300) refreshIndex();
         computeSuggestions();
@@ -452,16 +456,18 @@ void Manager::CheckForUpdates(bool force) {
 }
 
 void Manager::checkUpdatesNow() {
-    if (checking_.exchange(true)) return;
+    if (checking_.exchange(true)) { checkQueued_ = false; return; }
+    checkQueued_ = false;
     lastCheck_ = NowUnix();
     bump();
     auto index = NexusIndex();
     std::string key = ApiKey();
-    int available = 0, autoQueued = 0;
+    int available = 0, autoQueued = 0, checked = 0, failed = 0, unlinked = 0;
     std::vector<std::string> names;
     Settings s = GetSettings();
     for (auto& m : lib_.Mods()) {
-        if (!m.linked) continue;
+        if (!m.linked) { if (Lower(m.folder) != kLoaderFolder) unlinked++; continue; }
+        checked++;
         const NexusLink& l = m.nexus;
         const nexus::ModSummary* nm = nullptr;
         for (auto& n : index) if (n.modId == l.modId) { nm = &n; break; }
@@ -497,6 +503,7 @@ void Manager::checkUpdatesNow() {
             }
         }
         if (files.empty() && !nexus::GetFiles(l.modId, files, &err)) {
+            failed++;
             lib_.SetUpdateState(m.folder, UpdateState::Failed, "", 0, err);
             continue;
         }
@@ -540,8 +547,18 @@ void Manager::checkUpdatesNow() {
             lib_.SetUpdateState(m.folder, UpdateState::UpToDate, best ? best->version : installedVersion, 0, "");
         }
     }
+    // the answer, also when there is nothing new
+    std::string result;
+    if (!checked) result = unlinked ? Fmt("None of your %d mod(s) came from Nexus, so there is nothing to check.", unlinked) : "You have no mods to check yet.";
+    else if (available) result = Fmt("%d update(s) available.", available);
+    else if (failed == checked) result = "Could not reach Nexus to check your mods. Try again in a minute.";
+    else if (failed) result = Fmt("No updates found, but %d mod(s) could not be checked.", failed);
+    else result = checked == 1 ? "Your mod is up to date." : Fmt("All %d mods are up to date.", checked);
+    if (checked && unlinked) result += Fmt(" (%d not from Nexus, not checked.)", unlinked);
+    { std::lock_guard<std::mutex> lk(mu_); lastCheckResult_ = result; }
     checking_ = false;
     lastCheck_ = NowUnix();
+    if (manualCheck_.exchange(false) && !available) Notify(failed && failed == checked ? 2 : 0, result);
     if (available) {
         std::string list;
         for (size_t i = 0; i < names.size() && i < 4; i++) list += (i ? ", " : "") + names[i];
@@ -1220,7 +1237,13 @@ static bool AllowedUpdateUrl(const std::string& url) {
 }
 
 SelfUpdate Manager::ForemanUpdate() const { std::lock_guard<std::mutex> lk(mu_); return self_; }
-void Manager::CheckForemanUpdate() { lastSelfCheck_ = NowUnix(); post(2, [this] { checkForemanUpdate(); }); }
+void Manager::CheckForemanUpdate() {
+    lastSelfCheck_ = NowUnix();
+    manualSelfCheck_ = true;
+    { std::lock_guard<std::mutex> lk(mu_); if (self_.state != "downloading" && self_.state != "waiting") { self_.state = "checking"; self_.error.clear(); } }
+    bump();
+    post(2, [this] { checkForemanUpdate(); });
+}
 
 void Manager::checkForemanUpdate() {
     auto set = [&](const std::function<void(SelfUpdate&)>& fn) { { std::lock_guard<std::mutex> lk(mu_); fn(self_); } bump(); };
@@ -1235,10 +1258,12 @@ void Manager::checkForemanUpdate() {
     if (!m.isObject() || version.empty()) {
         set([&](SelfUpdate& u) { u.state = "failed"; u.error = r.ok() ? "the update information could not be read" : "finepointinteractive.com could not be reached"; u.checkedAt = NowUnix(); });
         Log("self-update: check failed (HTTP %d)", r.status);
+        if (manualSelfCheck_.exchange(false)) Notify(2, std::string("Could not check for a new Foreman: ") + (r.ok() ? "the update information could not be read." : "finepointinteractive.com could not be reached."));
         return;
     }
     if (CompareVersions(version, kVersion) <= 0) {
         set([&](SelfUpdate& u) { u.state = "current"; u.version = version; u.checkedAt = NowUnix(); });
+        if (manualSelfCheck_.exchange(false)) Notify(0, std::string("You have the latest Foreman (") + kVersion + ").");
         return;
     }
     if (!AllowedUpdateUrl(url) || sha.size() != 64) {
@@ -1247,6 +1272,7 @@ void Manager::checkForemanUpdate() {
         return;
     }
     Log("self-update: Foreman %s is out (this is %s)", version.c_str(), kVersion);
+    if (manualSelfCheck_.exchange(false)) Notify(1, "Foreman " + version + " is out: downloading it now.");
     set([&](SelfUpdate& u) { u.state = "downloading"; u.version = version; u.notes = notes; u.checkedAt = NowUnix(); });
     fs::path dir = AppDataDir() / L"update";
     fs::path zip = dir / P("Foreman-" + SanitizeFolderName(version) + ".zip");
@@ -1284,7 +1310,7 @@ void Manager::checkForemanUpdate() {
     Settings s = GetSettings();
     if (s.foremanUpdateLaunched == version) { set([](SelfUpdate& u) { u.state = "waiting"; }); return; }
     if (host_ == Host::Game || GameRunning()) InstallForemanUpdate(false);
-    else Notify(1, "Foreman " + version + " is ready: Settings > Updates > INSTALL NOW (or it installs after your next game).");
+    else Notify(1, "Foreman " + version + " is ready: Settings > Foreman itself > INSTALL NOW (or it installs after your next game).");
 }
 
 bool Manager::InstallForemanUpdate(bool quitApp) {
