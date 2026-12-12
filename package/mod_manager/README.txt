@@ -1,4 +1,4 @@
-﻿FOREMAN - DIRT TOWN MOD MANAGER 1.2.3
+﻿FOREMAN - DIRT TOWN MOD MANAGER 1.3.0
 
 Browse, install, update and switch Dirt Town mods from Nexus Mods, in the game or from the desktop.
 
