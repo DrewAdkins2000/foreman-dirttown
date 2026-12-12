@@ -4,7 +4,11 @@ An in-game mod browser/manager for Dirt Town (Nexus Mods), its own mod loader (F
 
 ## Build
 
-Visual Studio 2022 (C++ workload). Run `build.bat`. Outputs:
+The Nexus Mods download (from 1.1.1) is the installer without the files inside it, beside a `Foreman files` folder:
+`set LOOSE=1` then `build_setup.bat build\payload dist\loose\ForemanSetup.exe`, and zip `ForemanSetup.exe` with `build\payload` renamed to `Foreman files`.
+
+
+Visual Studio 2022 (C++ workload). Run `build.bat`. Outputs (and `dist\ForemanSetup.exe`, the installer with everything inside it):
 
 | File | What |
 |---|---|
