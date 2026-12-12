@@ -18,7 +18,7 @@ namespace fm {
 namespace fs = std::filesystem;
 
 constexpr const char* kName = "Foreman Mod Loader";
-constexpr const char* kVersion = "1.3.3";
+constexpr const char* kVersion = "1.3.4";
 constexpr const char* kCompatVersion = "2.3.1";   // the Dirt Town Mod Loader API level it answers to (MLApi v5)
 
 struct Setting { std::string name, def, help; };

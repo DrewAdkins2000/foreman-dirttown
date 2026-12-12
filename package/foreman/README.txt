@@ -1,4 +1,4 @@
-﻿FOREMAN MOD LOADER 1.3.3  (part of Foreman - Dirt Town Mod Manager)
+﻿FOREMAN MOD LOADER 1.3.4  (part of Foreman - Dirt Town Mod Manager)
 
 One file, version.dll, next to dirttown.exe. It loads Dirt Town mods and changes nothing in the game's own
 files. Foreman's installer puts it in place and keeps it up to date.
