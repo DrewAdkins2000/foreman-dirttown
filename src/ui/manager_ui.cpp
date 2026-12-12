@@ -46,7 +46,10 @@ struct Font {
         if (g < 0.05f) g = 1.0f;
         ImGui::PushFont(f ? f : ImGui::GetFont(), px * K() / g);
     }
-    ~Font() { ImGui::PopFont(); }
+    ~Font() { Pop(); }
+    // Pop early, before an End()/EndPopup()/EndGroup() that closes the window or group the font was pushed in.
+    void Pop() { if (on) { ImGui::PopFont(); on = false; } }
+    bool on = true;
 };
 ImFont* FR() { return F && F->regular ? F->regular : ImGui::GetFont(); }
 ImFont* FB() { return F && F->bold ? F->bold : FR(); }
@@ -1070,6 +1073,7 @@ void DrawShareWindows() {
             ImGui::Dummy(ImVec2(1, 6 * k));
             if (Btn("DONE", Normal, ImVec2(110 * k, 0))) { S.shareOpen = false; M.ClosePack(); ImGui::CloseCurrentPopup(); }
         }
+        base.Pop();
         ImGui::EndPopup();
     }
 
@@ -1129,6 +1133,7 @@ void DrawShareWindows() {
             }
             if (Btn("CLOSE", Normal, ImVec2(110 * k, 0))) { S.useOpen = false; M.ClosePack(); ImGui::CloseCurrentPopup(); }
         }
+        base.Pop();
         ImGui::EndPopup();
     }
 }
@@ -1171,6 +1176,7 @@ void DrawGuardWindow() {
     if (Btn("CHECK AGAIN", Subtle)) M.RefreshGuard();
     ImGui::SameLine();
     if (Btn("CLOSE", Subtle)) { S.guardOpen = false; ImGui::CloseCurrentPopup(); }
+    base.Pop();
     ImGui::EndPopup();
 }
 
@@ -1471,6 +1477,7 @@ void DrawDownloads() {
         for (auto& msg : j.messages) ColoredWrapped(kInk, msg);
         if (j.active()) { if (Btn("CANCEL", Danger)) M.CancelJob(j.id); }
         else if (j.state == JobState::Failed || j.state == JobState::Cancelled) { if (Btn("RETRY")) M.RetryJob(j.id); }
+        f.Pop();
         ImGui::EndGroup();
         ImGui::Dummy(ImVec2(1, 4 * k));
         (void)p;

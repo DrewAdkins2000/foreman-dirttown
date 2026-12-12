@@ -17,7 +17,7 @@ if not defined VCINSTALLDIR (
 set IMGUI=third_party\imgui
 set CXXFLAGS=/nologo /std:c++20 /EHsc /MT /O2 /Zi /W3 /utf-8 /MP /DUNICODE /D_UNICODE /DNOMINMAX /DWIN32_LEAN_AND_MEAN /D_CRT_SECURE_NO_WARNINGS
 set GAMECFG=/I%IMGUI% /Isdk /DIMGUI_USER_CONFIG="\"../../sdk/imconfig_game.h\""
-set DESKCFG=/I%IMGUI% /I%IMGUI%\backends
+set DESKCFG=/I%IMGUI% /I%IMGUI%\backends /DNDEBUG
 set LIBS=user32.lib gdi32.lib advapi32.lib shell32.lib ole32.lib oleaut32.lib uuid.lib winhttp.lib crypt32.lib bcrypt.lib windowscodecs.lib version.lib comdlg32.lib shlwapi.lib
 
 for %%d in (build\obj\core build\obj\imgui_game build\obj\imgui_desk build\obj\ui_game build\obj\ui_desk build\obj\mod build\obj\app build\out) do if not exist %%d mkdir %%d

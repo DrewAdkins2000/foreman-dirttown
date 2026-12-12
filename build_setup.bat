@@ -48,7 +48,7 @@ if not exist "%OBJ%" mkdir "%OBJ%" || goto :fail
 if not exist "%TOOLS%" mkdir "%TOOLS%" || goto :fail
 for %%d in ("%OUTEXE%") do if not exist "%%~dpd" mkdir "%%~dpd" || goto :fail
 
-set "CFLAGS=/nologo /std:c++20 /EHsc /MT /O2 /W3 /utf-8 /DUNICODE /D_UNICODE /DNOMINMAX"
+set "CFLAGS=/nologo /std:c++20 /EHsc /MT /O2 /W3 /utf-8 /DUNICODE /D_UNICODE /DNOMINMAX /DNDEBUG"
 
 rem ---- 1. the packer
 echo [1/4] pack_payload.exe
