@@ -73,6 +73,7 @@ struct Job {
     std::string thumbnailUrl;
     std::string requiredBy;           // installed because another mod needs it
     bool manualDownload = false;      // no API key: waiting for the file the browser saves to Downloads
+    int rewaits = 0;                  // times a browser download turned out unfinished and was waited for again
     std::shared_ptr<std::atomic<bool>> cancel = std::make_shared<std::atomic<bool>>(false);
     bool active() const { return state != JobState::Done && state != JobState::Failed && state != JobState::Cancelled; }
 };
@@ -226,6 +227,9 @@ private:
     void installRequirements(int modId, const std::string& modName);
     void watchDownloads();            // picks up files the browser saved for jobs that wait for them
     std::map<std::wstring, int64_t> seenDownloads_;
+    std::set<std::wstring> rejectedDownloads_;   // "path|size|time" of downloads that turned out unfinished or not a mod
+    std::map<int, std::wstring> sourceOf_;      // job -> the Downloads file it took ("path|size|time")
+    bool rewaitForBrowser(int id, const std::filesystem::path& copy, const std::string& why);
     bool chooseFile(int modId, int wantFileId, nexus::ModFile& out, std::string& err, std::string& modName);
 
     Host host_ = Host::Desktop;

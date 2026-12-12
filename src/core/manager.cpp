@@ -690,9 +690,40 @@ void Manager::CancelJob(int id) {
         if (j.state == JobState::Queued || j.state == JobState::WaitingForBrowser) { j.state = JobState::Cancelled; j.finishedAt = NowUnix(); }
     });
 }
+// A browser download that turned out unfinished or broken: forget our copy and that file, and wait for the next one
+// (the finished file, or a new download). Twice at most; then the job fails with the error.
+bool Manager::rewaitForBrowser(int id, const fs::path& copy, const std::string& why) {
+    Job j;
+    if (!findJob(id, j) || j.rewaits >= 2) return false;
+    std::error_code ec;
+    fs::remove(copy, ec);
+    {
+        std::lock_guard<std::mutex> lk(mu_);
+        auto it = sourceOf_.find(id);
+        if (it != sourceOf_.end()) { rejectedDownloads_.insert(it->second); sourceOf_.erase(it); }
+    }
+    setJob(id, [](Job& x) { x.state = JobState::WaitingForBrowser; x.localArchive.clear(); x.error.clear(); x.rewaits++; x.done = x.total = 0; });
+    Log("browser download for %s set aside (%s): waiting for the finished file", j.modName.c_str(), why.c_str());
+    Notify(0, j.modName + ": the download was not finished yet. Foreman installs it as soon as your browser has saved all of it.");
+    return true;
+}
+
 void Manager::RetryJob(int id) {
     Job j;
     if (!findJob(id, j)) return;
+    if (j.manualDownload) {
+        // take the file from Downloads again (not our copy of it), also the same file if the player kept it
+        std::error_code ec;
+        if (!j.localArchive.empty()) fs::remove(P(j.localArchive), ec);
+        {
+            std::lock_guard<std::mutex> lk(mu_);
+            auto it = sourceOf_.find(id);
+            if (it != sourceOf_.end()) { rejectedDownloads_.erase(it->second); sourceOf_.erase(it); }
+        }
+        setJob(id, [](Job& x) { x.state = JobState::WaitingForBrowser; x.localArchive.clear(); x.error.clear(); x.rewaits = 0; x.done = x.total = 0;
+                                x.cancel = std::make_shared<std::atomic<bool>>(false); });
+        return;
+    }
     setJob(id, [](Job& x) { x.state = JobState::Queued; x.error.clear(); x.cancel = std::make_shared<std::atomic<bool>>(false); x.done = x.total = 0; });
     post(1, [this, id] { runJob(id); });
 }
@@ -785,6 +816,7 @@ void Manager::runJob(int id) {
             fs::file_time_type bestTime{};
             for (auto& e : fs::directory_iterator(browserDl, ec)) {
                 if (!e.is_regular_file(ec) || !IsArchiveName(U(e.path().filename()))) continue;
+                if (!ArchiveLooksComplete(e.path())) continue;   // still downloading, or cut short
                 std::vector<std::string> words;
                 std::string w;
                 for (char c : U(e.path().stem())) {
@@ -862,12 +894,17 @@ void Manager::runJob(int id) {
         }
     }
 
+    // a browser download taken before it was finished: wait for the finished one instead of failing
+    if (j.manualDownload && !ArchiveLooksComplete(archive) && rewaitForBrowser(id, archive, "it was not finished")) return;
+
     // extract
     setJob(id, [](Job& x) { x.state = JobState::Extracting; });
     fs::path staged = AppDataDir() / L"staging" / std::to_wstring(GetCurrentProcessId()) / std::to_wstring(id);
     RemoveTree(staged);
     std::string err;
     if (!ExtractArchive(archive, staged, &err)) {
+        RemoveTree(staged);
+        if (j.manualDownload && rewaitForBrowser(id, archive, "it could not be unpacked")) return;
         // a bad cached download: throw it away so a retry downloads it again
         if (j.localArchive.empty() || j.manualDownload) { std::error_code ec; fs::remove(archive, ec); }
         RemoveTree(staged);
@@ -904,7 +941,12 @@ void Manager::runJob(int id) {
     }
     InstallResult r = lib_.InstallStaged(staged, suggested, link, GameRunning());
     RemoveTree(staged);
-    if (!r.ok) { finishJob(id, JobState::Failed, r.error); return; }
+    if (!r.ok && j.manualDownload && StartsWith(r.error, "This download does not contain") && rewaitForBrowser(id, archive, "it had no mod in it")) return;
+    if (!r.ok) {
+        if (j.manualDownload) r.error += " If the download was cut short, delete it from your Downloads folder and download it again; Foreman takes the new one.";
+        finishJob(id, JobState::Failed, r.error);
+        return;
+    }
     setJob(id, [&](Job& x) {
         x.messages = r.messages;
         x.needsRestart = r.needsRestart;
@@ -946,6 +988,17 @@ void Manager::watchDownloads() {
         auto ft = fs::last_write_time(e.path(), ec);
         int64_t mtime = std::chrono::duration_cast<std::chrono::seconds>(std::chrono::clock_cast<std::chrono::system_clock>(ft).time_since_epoch()).count();
         uint64_t size = e.file_size(ec);
+        // still being written? Firefox makes the file empty at once and fills "<name>.part"; any browser may pause
+        if (size == 0 || NowUnix() - mtime < 3) continue;
+        {
+            std::wstring w = e.path().wstring();
+            bool partner = false;
+            for (const wchar_t* ext : {L".part", L".crdownload", L".download", L".partial", L".opdownload"})
+                if (fs::exists(fs::path(w + ext), ec)) partner = true;
+            if (partner) continue;
+        }
+        std::wstring rejectKey = e.path().wstring() + L"|" + std::to_wstring(size) + L"|" + std::to_wstring(mtime);
+        if (rejectedDownloads_.count(rejectKey)) continue;
         // Nexus names its files "<name>-<modId>-<version>-<time>.zip" or, since December 2026,
         // "<name> <modId> <version> <time> <code>.zip": the mod id is one of the name's words
         std::vector<std::string> words;
@@ -974,11 +1027,20 @@ void Manager::watchDownloads() {
             auto key = e.path().wstring();
             auto it = seenDownloads_.find(key);
             if (it == seenDownloads_.end() || it->second != (int64_t)size) { seenDownloads_[key] = (int64_t)size; continue; }
+            // the browser has let go of it (no one writing), and the archive's end is there
+            HANDLE h = CreateFileW(key.c_str(), GENERIC_READ, FILE_SHARE_READ, nullptr, OPEN_EXISTING, 0, nullptr);
+            if (h == INVALID_HANDLE_VALUE) continue;
+            CloseHandle(h);
+            if (!ArchiveLooksComplete(e.path())) continue;
             // take it into our downloads folder (the original stays where the browser put it)
             fs::path dst = DownloadsDir() / P(Fmt("%d-%d-", j.modId, j.fileId) + name);
             if (!CopyTree(e.path(), dst)) continue;
             Log("browser download for %s: %s", j.modName.c_str(), name.c_str());
             setJob(j.id, [&](Job& x) { x.localArchive = U(dst); x.state = JobState::Queued; x.fileName = name; });
+            {
+                std::lock_guard<std::mutex> lk(mu_);
+                sourceOf_[j.id] = rejectKey;
+            }
             int id = j.id;
             post(1, [this, id] { runJob(id); });
             seenDownloads_.erase(key);

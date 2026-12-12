@@ -12,7 +12,7 @@ namespace dtmm {
 namespace fs = std::filesystem;
 
 constexpr const char* kProductName = "Foreman - Dirt Town Mod Manager";
-constexpr const char* kVersion = "1.2.1";
+constexpr const char* kVersion = "1.2.2";
 constexpr const char* kGameDomain = "dirttown";
 constexpr int kGameId = 11121;                 // Nexus Mods' id for Dirt Town
 constexpr int kSteamAppId = 5275590;
@@ -74,7 +74,10 @@ std::string Base64Encode(const uint8_t* data, size_t n);
 std::vector<uint8_t> Base64Decode(const std::string& s);
 std::string Md5Hex(const fs::path& file);
 std::string Sha1Hex(const std::string& data);
-std::string Sha256FileHex(const fs::path& file);   // "" when it cannot be read
+std::string Sha256FileHex(const fs::path& file);
+// A zip, 7z or rar whose end is there (its directory or end marker): false for a download still being written or cut
+// short. Other files: true.
+bool ArchiveLooksComplete(const fs::path& file);   // "" when it cannot be read
 
 // ---- log: %LOCALAPPDATA%\DirtTownModManager\manager.log (and a callback the UI can show)
 void LogInit(const char* who);
