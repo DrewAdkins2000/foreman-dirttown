@@ -18,7 +18,7 @@ namespace fm {
 namespace fs = std::filesystem;
 
 constexpr const char* kName = "Foreman Mod Loader";
-constexpr const char* kVersion = "2.0.0";
+constexpr const char* kVersion = "2.0.1";
 constexpr const char* kCompatVersion = "2.3.1";   // the Dirt Town Mod Loader API level it answers to (MLApi v5)
 
 struct Setting { std::string name, def, help; };
@@ -33,6 +33,7 @@ struct Mod {
     std::vector<fs::path> dlls;
     bool loaded = false;
     std::string skipped;                 // why it is not loaded
+    int gameFormat = 0;                  // mod.toml's format = N with [[item]]s: the game's own kind of mod, put in its folder as it is
 };
 
 struct State {

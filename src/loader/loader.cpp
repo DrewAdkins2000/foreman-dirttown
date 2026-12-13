@@ -280,6 +280,9 @@ static void ScanMods() {
             if (t.keys.count("events")) m.events = dtmm::TomlStringArray(t.keys["events"]);
             if (Lower(t.keys["enabled"]) == "false") { m.skipped = "enabled = false"; Log("mod %s: enabled = false, not loaded", m.folder.c_str()); s.mods.push_back(m); continue; }
             m.settings = ParseSettings(toml);
+            // a mod in the game's own format (format = 2, [[item]] machines) put straight into this folder: the game
+            // reads those from the player's profile, so it is copied there like a mod's official\<folder>
+            if (atoi(t.keys["format"].c_str()) > 0 && toml.find("[[item]]") != std::string::npos) m.gameFormat = atoi(t.keys["format"].c_str());
         }
         for (auto& f : fs::directory_iterator(it.dir, ec)) {
             std::string ln = Lower(U8(f.path().filename()));
@@ -342,7 +345,7 @@ static void BuildOverrides() {
     };
     for (auto& m : s.mods) if (m.loaded && fs::is_directory(m.dir / L"override", ec)) add(m, m.dir / L"override", false);
     for (auto& m : s.mods)
-        if (m.loaded && !fs::is_directory(m.dir / L"override", ec) && fs::is_regular_file(m.dir / L"mod.toml", ec)) add(m, m.dir, true);
+        if (m.loaded && !m.gameFormat && !fs::is_directory(m.dir / L"override", ec) && fs::is_regular_file(m.dir / L"mod.toml", ec)) add(m, m.dir, true);
     int count = 0;
     std::map<std::string, int> perMod;
     for (auto& kv : map) { s.overrides[kv.first] = kv.second.first; perMod[kv.second.second]++; count++; }
@@ -546,6 +549,36 @@ static void CopyIntoProfiles() {
                 now.insert(U8(to));
             }
             Log("mod %s: site %s in %zu profile(s)", m.folder.c_str(), U8(e.path().filename()).c_str(), profiles.size());
+        }
+        // the mod itself in the game's own format: into every profile's mods folder, unless the profile has that mod
+        // (its id) already in a folder of its own (the player's copy, or one the game took from the Workshop)
+        if (m.gameFormat) {
+            if (m.gameFormat != officialFormat) {
+                Log("mod %s: it is the game's mod format %d, this game reads %d: not copied", m.folder.c_str(), m.gameFormat, officialFormat);
+                s.notices.push_back(m.folder + ": it is in another format of the game's mods");
+            } else {
+                std::string t;
+                dtmm::ReadFileText(m.dir / L"mod.toml", t);
+                std::string id = dtmm::ParseModToml(t).keys["id"];
+                std::string folder = dtmm::SanitizeFolderName(id.empty() ? m.folder : id);
+                int copies = 0;
+                for (auto& p : profiles) {
+                    fs::path to = p / L"mods" / dtmm::P(folder);
+                    std::string other;
+                    for (auto& e : fs::directory_iterator(p / L"mods", ec)) {
+                        if (!e.is_directory(ec) || before.count(U8(e.path())) || now.count(U8(e.path()))) continue;
+                        std::string ot;
+                        if (!dtmm::ReadFileText(e.path() / L"mod.toml", ot)) continue;
+                        std::string oid = dtmm::ParseModToml(ot).keys["id"];
+                        if ((!id.empty() && oid == id) || Lower(U8(e.path().filename())) == Lower(folder)) { other = U8(e.path().filename()); break; }
+                    }
+                    if (!other.empty()) { Log("mod %s: the profile has it already (%s): not copied", m.folder.c_str(), other.c_str()); continue; }
+                    dtmm::CopyTree(m.dir, to);
+                    now.insert(U8(to));
+                    copies++;
+                }
+                if (copies) Log("mod %s: the game's own format, in %d profile(s) as %s", m.folder.c_str(), copies, folder.c_str());
+            }
         }
         // official\<folder>: machines in the game's own mod format, into every profile's mods folder
         for (auto& e : fs::directory_iterator(m.dir / L"official", ec)) {

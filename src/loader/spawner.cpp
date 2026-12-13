@@ -58,6 +58,20 @@ struct ModItem { std::string id, label; int kind = -1; };
 std::vector<ModItem> g_modItems;      // [[item]] ids of the game's own mods in the profiles
 int64_t g_modItemsAt = 0;
 
+// The game's own list of what its spawn takes (the one its "spawnable: ..." log line prints): the station's catalog,
+// game machines and mods' items alike, each asked "can it be spawned". Found by that log line; when it is not there,
+// the list falls back to the machine files the game has read.
+struct CatSpan { const uint8_t* data; int64_t count; };     // 32-byte rows: const char* class at +0, 1 at +0x18 for an implement
+struct CatView { size_t len; const char* p; };              // a std::string_view as the game passes it
+using CatalogFn = CatSpan*(__fastcall*)(CatSpan* out);
+using SpawnableFn = bool(__fastcall*)(const CatView* cls);
+CatalogFn g_catalog = nullptr;
+SpawnableFn g_spawnable = nullptr;
+struct CatRow { std::string cls; bool vehicle; };
+std::vector<CatRow> g_catRows;        // the game's spawnable classes (empty: not read yet, or not found)
+bool g_catOk = false;
+int64_t g_catAt = 0;
+
 // the machines of the game's own mods (format 2: <profile>\mods\<mod>\mod.toml, [[item]] id = "..."), by item id
 void ScanModItems() {
     std::vector<ModItem> items;
@@ -77,7 +91,8 @@ void ScanModItems() {
                 size_t eq = line.find('=');
                 if (eq == std::string::npos) continue;
                 std::string key = dtmm::Trim(line.substr(0, eq)), val = dtmm::Trim(line.substr(eq + 1));
-                if (val.size() >= 2 && val.front() == '"') val = val.substr(1, val.find('"', 1) - 1);
+                if (val.size() >= 2 && (val.front() == '"' || val.front() == '\'')) val = val.substr(1, val.find(val.front(), 1) - 1);
+                else if (val.find('#') != std::string::npos) val = dtmm::Trim(val.substr(0, val.find('#')));
                 if (!inItem && key == "name") modName = val;
                 if (inItem && (key == "id" || (inCatalog && key == "name")) && !val.empty()) ids.push_back({val, -1});
                 if (inItem && (key == "type" || key == "kind") && !ids.empty()) {
@@ -266,10 +281,71 @@ void RunSendBack(void* site, const std::string& cls) {
     }
 }
 
+// the game's catalog, read apart (no C++ objects: a wrong guess at its layout only faults inside the __try)
+struct CatOut { char cls[64]; uint8_t vehicle; };
+static int ReadCatalog(CatOut* out, int cap) {
+    __try {
+        CatSpan span{};
+        CatSpan* s = g_catalog(&span);
+        if (!s || !s->data || s->count <= 0 || s->count > 4096) return -1;
+        int n = 0;
+        for (int64_t i = 0; i < s->count && n < cap; i++) {
+            const uint8_t* row = s->data + i * 32;
+            const char* name = *(const char* const*)row;
+            if (!name) continue;
+            size_t len = strnlen(name, 64);
+            if (!len || len >= 64) continue;
+            CatView v{len, name};
+            if (!g_spawnable(&v)) continue;
+            memcpy(out[n].cls, name, len);
+            out[n].cls[len] = 0;
+            out[n].vehicle = row[0x18] == 0;     // the station's mark: 1 an implement (bucket, breaker), 0 a machine
+            n++;
+        }
+        return n;
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        return -2;
+    }
+}
+
+void RefreshCatalog() {
+    static CatOut rows[512];
+    int n = ReadCatalog(rows, 512);
+    if (n < 0) {
+        Log("spawner: the game's list of spawnable machines could not be read (%d): the list comes from the files the game read", n);
+        g_catalog = nullptr;
+        g_spawnable = nullptr;
+        std::lock_guard<std::mutex> lk(g_mu);
+        g_catOk = false;
+        g_catRows.clear();
+        return;
+    }
+    std::vector<CatRow> list;
+    for (int i = 0; i < n; i++) {
+        std::string c = rows[i].cls;
+        bool clean = std::all_of(c.begin(), c.end(), [](char ch) { return ch > ' ' && ch < 127 && ch != '\t'; });
+        if (clean) list.push_back({c, rows[i].vehicle != 0});
+    }
+    std::lock_guard<std::mutex> lk(g_mu);
+    bool changed = !g_catOk || list.size() != g_catRows.size();
+    for (size_t i = 0; !changed && i < list.size(); i++) changed = list[i].cls != g_catRows[i].cls;
+    g_catRows = list;
+    g_catOk = true;
+    if (changed) {
+        std::string names;
+        for (auto& r : list) names += (names.empty() ? "" : ", ") + r.cls;
+        Log("spawner: the game spawns %zu machine(s): %s", list.size(), names.c_str());
+    }
+}
+
 uintptr_t __fastcall StepHook(void* site) {
     uintptr_t r = g_stepOrig(site);      // the game's step (and any mod's hook on it) first, untouched
     g_site = site;
     g_siteTick = (int64_t)GetTickCount64();
+    if (g_catalog && g_spawnable && g_siteTick - g_catAt > 5000) {   // on the game's thread; a few times a minute
+        g_catAt = g_siteTick;
+        RefreshCatalog();
+    }
     std::deque<Ask> todo;
     {
         std::lock_guard<std::mutex> lk(g_mu);
@@ -407,6 +483,36 @@ void SetupSpawner() {
         if (sb) Log("spawner: send back +0x%llx", (unsigned long long)(sb - im.base));
         else Log("spawner: the game's \"send back\" was not found (text %s, %zu use(s)): removing is off", sbText ? "found" : "missing", sbLeas.size());
     }
+    // the game's list of spawnable machines: in the function that logs "... spawnable: %s", the catalog call and the
+    // "can it be spawned" call (the one of its callees that itself starts by calling the catalog)
+    {
+        uint8_t* logText = FindString(im, "spawn: %s is not spawned: %s, with %zu of the grains' %u containers taken; spawnable: %s");
+        auto logLeas = logText ? LeasOf(im, logText) : std::vector<uint8_t*>{};
+        uint8_t* fn = logLeas.size() == 1 ? FunctionOf(logLeas[0]) : nullptr;
+        std::vector<uint8_t*> targets;
+        if (fn && logLeas[0] > fn && logLeas[0] - fn < 0x4000)
+            for (uint8_t* p = fn; p + 5 <= logLeas[0]; p++)
+                if (p[0] == 0xE8) {
+                    uint8_t* t = p + 5 + *(int32_t*)(p + 1);
+                    if (t >= im.base && FunctionOf(t) == t && std::find(targets.begin(), targets.end(), t) == targets.end()) targets.push_back(t);
+                }
+        uint8_t *cat = nullptr, *can = nullptr;
+        int pairs = 0;
+        for (auto t : targets)
+            for (uint8_t* p = t; p < t + 0x30; p++)
+                if (p[0] == 0xE8) {
+                    uint8_t* c = p + 5 + *(int32_t*)(p + 1);
+                    if (c != t && std::find(targets.begin(), targets.end(), c) != targets.end()) { cat = c; can = t; pairs++; break; }
+                }
+        if (pairs == 1) {
+            g_catalog = (CatalogFn)cat;
+            g_spawnable = (SpawnableFn)can;
+            Log("spawner: the game's spawnable list +0x%llx, check +0x%llx", (unsigned long long)(cat - im.base), (unsigned long long)(can - im.base));
+        } else {
+            Log("spawner: the game's spawnable list was not found (text %s, %zu use(s), %d candidate(s)): the list comes from the files the game read",
+                logText ? "found" : "missing", logLeas.size(), pairs);
+        }
+    }
     int hooked = 0;
     for (auto call : stepCalls) {
         void* orig = nullptr;
@@ -452,6 +558,22 @@ int SpawnerClasses(char* out, int n) {
             auto it = g_kinds.find(c);
             return it == g_kinds.end() || it->second > 2 ? kKind[0] : kKind[it->second];
         };
+        if (g_catOk) {
+            // exactly what the game's spawn takes; the mod's name from its mod.toml, the kind from the mod, the
+            // machine's file, or the game's own vehicle / implement mark
+            std::map<std::string, const ModItem*> byId;
+            for (auto& m : g_modItems) byId[m.id] = &m;
+            for (auto& r : g_catRows) {
+                auto it = byId.find(r.cls);
+                const char* kind;
+                if (it != byId.end() && it->second->kind >= 0) kind = kKind[it->second->kind];
+                else if (it == byId.end() && g_kinds.count(r.cls) && g_kinds[r.cls] <= 2) kind = kKind[g_kinds[r.cls]];   // its file, once read (a crusher with an engine is a vehicle)
+                else kind = r.vehicle ? kKind[0] : kKind[1];
+                all += r.cls + "\t" + (it != byId.end() ? it->second->label : "") + "\t" + kind + "\n";
+            }
+            if (out && n > 0) strncpy_s(out, n, all.c_str(), _TRUNCATE);
+            return (int)all.size() + 1;
+        }
         for (auto& m : g_modItems) { all += m.id + "\t" + m.label + "\t" + kindOf(m.id, m.kind) + "\n"; mine.insert(m.id); }
         for (auto& c : g_classes) {
             auto it = g_kinds.find(c);
