@@ -65,6 +65,23 @@ struct CatSpan { const uint8_t* data; int64_t count; };     // 32-byte rows: con
 struct CatView { size_t len; const char* p; };              // a std::string_view as the game passes it
 using CatalogFn = CatSpan*(__fastcall*)(CatSpan* out);
 using SpawnableFn = bool(__fastcall*)(const CatView* cls);
+// Putting a spawned machine beside the player. The game's spawn is a delivery: it builds the machine, then puts it
+// down at the forward station's delivery area. Its dirt bike call puts one beside the player instead; Foreman does
+// the same for the machine it just spawned, with the call's own parts (found in the call routine, the one that logs
+// "called: %s for player %d at ..."):
+//   Lookup   A(&site->players, player + site->base)  and  Walker = B(site, that)   (the player's figure)
+//   SpotNear(out, site, walker, machine)             out: three floats (x and the other ground axis first), 1 at +0xc when there is clear ground
+//   PutDown(site, machine, player, const float* xyz, int)   the one that logs "put down: %s at ..."
+using LookupFn = void*(__fastcall*)(void* players, int64_t key);
+using WalkerFn = void*(__fastcall*)(void* site, void* entry);
+using SpotFn = void(__fastcall*)(void* out, void* site, void* walker, int machine);
+using PutDownFn = bool(__fastcall*)(void* site, size_t machine, int player, const float* xyz, int flag);
+LookupFn g_lookup = nullptr;
+WalkerFn g_walker = nullptr;
+SpotFn g_spot = nullptr;
+PutDownFn g_putDown = nullptr;
+uint32_t g_offPlayers = 0, g_offBase = 0, g_offPlayer = 0;   // site->players, site->base, site->the local player
+
 CatalogFn g_catalog = nullptr;
 SpawnableFn g_spawnable = nullptr;
 struct CatRow { std::string cls; bool vehicle; };
@@ -195,6 +212,24 @@ int CallSpawn(void* site, const GccStr* name, GccStr* why, bool* faulted) {
     }
 }
 
+// the spawned machine beside the player: 1 put down there, 0 no clear ground, -1 a fault (the parts are dropped)
+int PutBeside(void* site, int machine, float* at) {
+    __try {
+        uint8_t* st = (uint8_t*)site;
+        int player = *(int*)(st + g_offPlayer);
+        void* entry = g_lookup(st + g_offPlayers, (int64_t)player + *(int64_t*)(st + g_offBase));
+        void* walker = entry ? g_walker(site, entry) : nullptr;
+        if (!walker) return 0;
+        alignas(16) uint8_t out[64] = {};
+        g_spot(out, site, walker, machine);
+        if (!out[0xc]) return 0;
+        memcpy(at, out, 12);
+        return g_putDown(site, (size_t)machine, player, (const float*)out, 1) ? 1 : 0;
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        return -1;
+    }
+}
+
 void RunSpawn(void* site, const std::string& cls) {
     // the class: a short one lives in the string's own buffer, a longer one in ours (the game only reads it)
     static thread_local std::string keep;
@@ -230,8 +265,23 @@ void RunSpawn(void* site, const std::string& cls) {
         Log("spawner: %s asked of the host", cls.c_str());
         Answer(Pretty(cls) + ": asked the host of this game; it comes in a moment.");
     } else {
-        Log("spawner: %s spawned beside the player (%d)", cls.c_str(), r);
-        Answer(Pretty(cls) + " is beside you.");
+        // the game delivers it to the forward station; put it beside the player like the dirt bike's call
+        int put = 0;
+        float at[3] = {};
+        if (g_putDown && g_spot && g_walker && g_lookup) {
+            put = PutBeside(site, r, at);
+            if (put < 0) {
+                Log("spawner: putting %s beside the player stopped with an error: spawns stay at the forward station", cls.c_str());
+                g_putDown = nullptr;
+            }
+        }
+        if (put > 0) {
+            Log("spawner: %s spawned beside the player (%d) at (%.1f, %.1f)", cls.c_str(), r, at[0], at[1]);
+            Answer(Pretty(cls) + " is beside you.");
+        } else {
+            Log("spawner: %s spawned (%d) at the forward station%s", cls.c_str(), r, put == 0 && g_putDown ? ": no clear ground beside the player" : "");
+            Answer(Pretty(cls) + " is at the forward station" + (put == 0 && g_putDown ? " (no clear ground beside you)." : "."));
+        }
     }
 }
 
@@ -511,6 +561,53 @@ void SetupSpawner() {
         } else {
             Log("spawner: the game's spawnable list was not found (text %s, %zu use(s), %d candidate(s)): the list comes from the files the game read",
                 logText ? "found" : "missing", logLeas.size(), pairs);
+        }
+    }
+    // the parts that put a machine beside the player (see PutBeside)
+    {
+        auto match = [](const uint8_t* p, const char* pat) {        // "49 8D 8E ?? ..." (?? any byte)
+            for (; *pat; pat++) {
+                if (*pat == ' ') continue;
+                if (pat[0] == '?') { pat++; p++; continue; }
+                if (*p++ != (uint8_t)strtoul(std::string(pat, 2).c_str(), nullptr, 16)) return false;
+                pat++;
+            }
+            return true;
+        };
+        auto rel = [](const uint8_t* call) { return (uint8_t*)call + 5 + *(int32_t*)(call + 1); };
+        uint8_t* calledText = FindString(im, "called: %s for player %d at (%.1f, %.1f) at tick %d");
+        uint8_t* putText = FindString(im, "put down: %s at (%.1f, %.1f) at tick %d");
+        auto cl = calledText ? LeasOf(im, calledText) : std::vector<uint8_t*>{};
+        auto pl = putText ? LeasOf(im, putText) : std::vector<uint8_t*>{};
+        uint8_t* bring = cl.size() == 1 ? FunctionOf(cl[0]) : nullptr;
+        uint8_t* put = pl.size() == 1 ? FunctionOf(pl[0]) : nullptr;
+        uint8_t *lookup = nullptr, *walker = nullptr, *spot = nullptr;
+        uint32_t offPlayers = 0, offBase = 0, offPlayer = 0;
+        if (bring && cl[0] > bring && cl[0] - bring < 0x1000) {
+            for (uint8_t* p = bring; p < cl[0] && !(lookup && spot); p++) {
+                // lea rcx,[r14+players]; add rdx,[r14+base]; call A; mov rdx,rax; mov rcx,r14; call B
+                if (!lookup && match(p, "49 8D 8E ?? ?? ?? ?? 49 03 96 ?? ?? ?? ?? E8 ?? ?? ?? ?? 48 89 C2 4C 89 F1 E8")) {
+                    offPlayers = *(uint32_t*)(p + 3); offBase = *(uint32_t*)(p + 10);
+                    lookup = rel(p + 14); walker = rel(p + 25);
+                }
+                // cmp byte [rsp+0x280],0; je ..; lea rcx,[rsp+0x110]; mov r9d,eax; mov r8,<walker>; mov rdx,r14; call SpotNear
+                if (!spot && match(p, "80 BC 24 80 02 00 00 00 0F 84 ?? ?? ?? ?? 48 8D 8C 24 10 01 00 00 41 89 C1 4D 89 ?? 4C 89 F2 E8"))
+                    spot = rel(p + 31);
+            }
+        }
+        // the local player: SpawnBeside passes mov edx,[r10+player] to the call routine
+        for (uint8_t* p = spawn; p && p < spawn + 0x200; p++)
+            if (match(p, "41 8B 92 ?? ?? ?? ??")) { offPlayer = *(uint32_t*)(p + 3); break; }
+        auto fn = [&](uint8_t* f) { return f && f >= im.base && FunctionOf(f) == f; };
+        if (fn(put) && fn(lookup) && fn(walker) && fn(spot) && offPlayers && offBase && offPlayer && offPlayers < 0x100000 && offBase < 0x100000 && offPlayer < 0x100000) {
+            g_lookup = (LookupFn)lookup; g_walker = (WalkerFn)walker; g_spot = (SpotFn)spot; g_putDown = (PutDownFn)put;
+            g_offPlayers = offPlayers; g_offBase = offBase; g_offPlayer = offPlayer;
+            Log("spawner: beside the player: put down +0x%llx, spot +0x%llx, figure +0x%llx/+0x%llx, offsets %x %x %x",
+                (unsigned long long)(put - im.base), (unsigned long long)(spot - im.base), (unsigned long long)(lookup - im.base),
+                (unsigned long long)(walker - im.base), offPlayers, offBase, offPlayer);
+        } else {
+            Log("spawner: the parts that put a machine beside the player were not found (call %s, put down %s, figure %s, spot %s): spawns stay at the forward station",
+                bring ? "found" : "missing", put ? "found" : "missing", lookup ? "found" : "missing", spot ? "found" : "missing");
         }
     }
     int hooked = 0;
