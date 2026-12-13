@@ -338,7 +338,10 @@ int ModLibrary::ApplyPending(std::vector<std::string>* log) {
         bool ok = false;
         fs::path from = abs(o.from), to = o.to.empty() ? fs::path() : abs(o.to);
         std::error_code ec;
-        if (o.op == "delete") {
+        if (o.op == "game_mod") {
+            // the game's On/Off of one of its mods, written again now that the game has closed
+            ok = WriteModOff(P(o.note), o.from, o.to == "on", &err);
+        } else if (o.op == "delete") {
             ok = !fs::exists(from, ec) || RecycleTree(from);
         } else if (o.op == "rename") {
             ok = !fs::exists(from, ec) ? fs::exists(to, ec) : MoveReplace(from, to, &err);
@@ -612,6 +615,14 @@ void ModLibrary::Scan() {
             else { ModEntry tmp = m; ReadContents(tmp, dir); m.hasDll = tmp.hasDll; m.dlls = tmp.dlls; m.hasOverride = tmp.hasOverride;
                    m.hasSites = tmp.hasSites; m.hasOfficial = tmp.hasOfficial; m.hasMachines = tmp.hasMachines; m.servedFiles = tmp.servedFiles;
                    m.readme = tmp.readme; m.sites = tmp.sites; }
+            // the ids of the game's own mods it gives (official\<x>\mod.toml)
+            if (m.hasOfficial)
+                for (auto& o : fs::directory_iterator(dir / L"official", ec)) {
+                    std::string ot;
+                    if (!o.is_directory(ec) || !ReadFileText(o.path() / L"mod.toml", ot)) continue;
+                    std::string id = ParseModToml(ot).keys["id"];
+                    m.gameIds.push_back(id.empty() ? U(o.path().filename()) : id);
+                }
             if (!isZip && !m.system && !IsModFolder(dir)) {
                 m.readable = false;
                 // a mod one folder too deep?
@@ -736,8 +747,20 @@ void ModLibrary::Scan() {
     li.gameVersion = log.gameVersion; li.gameBuild = log.gameBuild; li.steamBranch = log.branch;
     li.logTime = log.time; li.notices = log.notices; li.crashed = log.crashed; li.crashLine = log.crashLine;
 
+    // the game's own mods (Steam Workshop, its Mods page's On/Off): only on a game build that has them
+    GameFeatures feat = ReadGameFeatures(game);
+    fs::path profile;
+    std::vector<GameMod> gmods;
+    if (feat.workshop || feat.modOff) {
+        profile = FindGameProfile();
+        gmods = ScanGameMods(profile, game, out, Pending());
+    }
+
     std::lock_guard<std::mutex> lk(mu_);
     mods_ = std::move(out);
+    gameMods_ = std::move(gmods);
+    features_ = feat;
+    profile_ = profile;
     loader_ = li;
     generation_++;
 }

@@ -402,7 +402,9 @@ void DrawTabs() {
     int updates = 0, active = 0;
     for (auto& m : mods) if (m.update == UpdateState::Available) updates++;
     for (auto& j : jobs) if (j.active()) active++;
-    std::string names[5] = {"BROWSE NEXUS", Fmt("INSTALLED (%d)", (int)std::count_if(mods.begin(), mods.end(), [](const ModEntry& m) { return !m.system; })),
+    auto games = M.Library().GameMods();
+    int gameCount = (int)std::count_if(games.begin(), games.end(), [](const GameMod& g) { return g.source != GameMod::Foreman; });
+    std::string names[5] = {"BROWSE NEXUS", Fmt("INSTALLED (%d)", gameCount + (int)std::count_if(mods.begin(), mods.end(), [](const ModEntry& m) { return !m.system; })),
                             active ? Fmt("DOWNLOADS (%d)", active) : std::string("DOWNLOADS"), "MOD LOADER", "SETTINGS"};
     ImDrawList* dl = ImGui::GetWindowDrawList();
     ImVec2 start = ImGui::GetCursorScreenPos();
@@ -1093,8 +1095,9 @@ void DrawShareWindows() {
             ImGui::Dummy(ImVec2(1, 6 * k));
             if (Btn("CANCEL", Normal, ImVec2(110 * k, 0))) { S.useOpen = false; M.ClosePack(); ImGui::CloseCurrentPopup(); }
         } else {
-            int missing = 0, other = 0, off = 0, notNexus = 0, withSettings = 0;
+            int missing = 0, other = 0, off = 0, notNexus = 0, withSettings = 0, wsMissing = 0;
             for (auto& e : p.mods) {
+                if (e.workshopItem && e.status == PackEntry::Missing) { wsMissing++; continue; }
                 missing += e.status == PackEntry::Missing; other += e.status == PackEntry::OtherVersion;
                 off += e.status == PackEntry::HaveOff; notNexus += e.status == PackEntry::NotOnNexus; withSettings += !e.settings.empty();
             }
@@ -1108,20 +1111,26 @@ void DrawShareWindows() {
                 if (e.status == PackEntry::OtherVersion) { c = kAmber; what = "you have " + (e.haveVersion.empty() ? std::string("another version") : e.haveVersion) + ": updates"; }
                 if (e.status == PackEntry::Missing) { c = kRed; what = "missing: installs"; }
                 if (e.status == PackEntry::NotOnNexus) { c = kMuted; what = "not on Nexus: ask whoever shared it"; }
+                if (e.workshopItem && e.status == PackEntry::Missing) { c = kRed; what = "Steam Workshop: subscribe on Steam"; }
+                if (e.workshopItem && e.status == PackEntry::HaveOff) { c = kAmber; what = "you have it (Workshop), off: switches on"; }
                 { Font f(FB(), 14.5f); Colored(kInk, (e.name + (e.version.empty() ? "" : "  " + e.version)).c_str()); }
                 ImGui::SameLine(ImGui::GetContentRegionAvail().x * 0.55f);
                 Colored(c, what.c_str());
             }
             ImGui::EndChild();
             if (p.state == "ready") {
-                if (missing) ImGui::Checkbox(Fmt("Install the %d missing mod%s (and what they need)", missing, missing == 1 ? "" : "s").c_str(), &S.packInstall);
+                if (missing || wsMissing) {
+                    std::string l = missing ? Fmt("Install the %d missing mod%s (and what they need)", missing, missing == 1 ? "" : "s") : std::string();
+                    if (wsMissing) l += std::string(missing ? ", and open" : "Open") + Fmt(" the Steam Workshop page%s of %d to subscribe", wsMissing == 1 ? "" : "s", wsMissing);
+                    ImGui::Checkbox(l.c_str(), &S.packInstall);
+                }
                 if (other) ImGui::Checkbox(Fmt("Get the shared version of %d mod%s", other, other == 1 ? "" : "s").c_str(), &S.packUpdate);
                 if (withSettings) ImGui::Checkbox(Fmt("Use their settings for %d mod%s (yours are kept as .ini.bak)", withSettings, withSettings == 1 ? "" : "s").c_str(), &S.packSettings);
                 if (!p.extra.empty()) ImGui::Checkbox(Fmt("Switch off my %d other mod%s for an exact match", (int)p.extra.size(), p.extra.size() == 1 ? "" : "s").c_str(), &S.packOff);
                 if (notNexus) ColoredWrapped(kMuted, Fmt("%d mod%s not on Nexus: Foreman cannot get %s for you.", notNexus, notNexus == 1 ? " is" : "s are", notNexus == 1 ? "it" : "them"));
                 ColoredWrapped(kMuted, "Each download opens its Nexus page: click \"Manual download\" there and Foreman installs it.");
                 ImGui::Dummy(ImVec2(1, 6 * k));
-                bool any = (missing && S.packInstall) || (other && S.packUpdate) || off || (withSettings && S.packSettings) || (S.packOff && !p.extra.empty());
+                bool any = ((missing || wsMissing) && S.packInstall) || (other && S.packUpdate) || off || (withSettings && S.packSettings) || (S.packOff && !p.extra.empty());
                 if (Btn("GET THIS SETUP", Primary, ImVec2(170 * k, 0), any)) M.ApplyPack(S.packInstall, S.packUpdate, S.packOff, S.packSettings);
                 ImGui::SameLine();
             } else if (p.state == "applying") {
@@ -1180,6 +1189,119 @@ void DrawGuardWindow() {
     ImGui::EndPopup();
 }
 
+// ---- the game's own mods (Steam Workshop and the player's own folder), below Foreman's on the Installed tab
+static std::string JoinIds(const std::vector<std::string>& v) {
+    std::string s;
+    for (auto& x : v) s += (s.empty() ? "" : ", ") + x;
+    return s;
+}
+int DrawGameModRows(const std::vector<GameMod>& games, const GameFeatures& feat, const std::string& filt) {
+    Manager& M = Manager::Get();
+    float k = K();
+    std::vector<const GameMod*> list;
+    for (auto& g : games) {
+        if (g.source == GameMod::Foreman) continue;   // shown as Foreman's own mod above
+        if (!filt.empty() && !IContains(g.displayName(), filt) && !IContains(g.id, filt) && !IContains(g.author, filt)) continue;
+        if (S.installedFilter == 1) continue;
+        if (S.installedFilter == 2 && g.level != 3 && g.missing.empty()) continue;
+        if (S.installedFilter == 3 && g.on) continue;
+        list.push_back(&g);
+    }
+    if (list.empty() && !feat.workshop) return 0;
+    // header
+    ImGui::Dummy(ImVec2(1, 10 * k));
+    {
+        Font f(FK(), 14.5f);
+        Colored(kInk, feat.workshop ? "STEAM WORKSHOP AND THE GAME'S MODS PAGE" : "ON THE GAME'S MODS PAGE");
+    }
+    if (feat.workshop) {
+        ImGui::SameLine(ImGui::GetContentRegionAvail().x - 170 * k);
+        Font f(FR(), 13.5f);
+        if (Btn("BROWSE THE WORKSHOP", Subtle, ImVec2(170 * k, 0))) OpenUrl("steam://url/SteamWorkshopPage/5275590");
+        Tooltip("Opens Dirt Town's Steam Workshop in Steam. Mods you subscribe to there show here after Dirt Town has copied them.");
+    }
+    {
+        Font f(FR(), 13.5f);
+        ColoredWrapped(kMuted, feat.modOff ? "Dirt Town reads these itself. Their switch is the game's own On/Off: the same as on its Mods page."
+                                           : "Dirt Town reads these itself.");
+    }
+    ImGui::Dummy(ImVec2(1, 2 * k));
+    if (list.empty()) {
+        Font f(FR(), 14.0f);
+        Colored(kMuted, feat.workshop ? "No Workshop mods yet. Subscribe to one on Steam and start Dirt Town." : "None.");
+        return 0;
+    }
+    for (const GameMod* gp : list) {
+        const GameMod& g = *gp;
+        ImGui::PushID(g.key().c_str());
+        float rowH = 58 * k;
+        ImVec2 p = ImGui::GetCursorScreenPos();
+        float w = ImGui::GetContentRegionAvail().x;
+        ImDrawList* dl = ImGui::GetWindowDrawList();
+        ImGui::SetNextItemAllowOverlap();
+        ImGui::InvisibleButton("row", ImVec2(w, rowH));
+        if (ImGui::IsItemHovered()) dl->AddRectFilled(p, ImVec2(p.x + w, p.y + rowH), A(kInk, 0.05f));
+        ImVec2 after = ImGui::GetCursorScreenPos();
+        ImGui::SetCursorScreenPos(ImVec2(p.x + 10 * k, p.y + 16 * k));
+        if (feat.modOff) {
+            bool on = g.on;
+            ImGui::PushStyleColor(ImGuiCol_CheckMark, V(kRed));
+            ImGui::PushStyleColor(ImGuiCol_FrameBg, A(kPaper, 1.0f));
+            ImGui::PushStyleColor(ImGuiCol_Border, kInk);
+            ImGui::PushStyleVar(ImGuiStyleVar_FrameBorderSize, std::max(1.0f, 1.5f * k));
+            if (ImGui::Checkbox("##on", &on)) { M.SetGameModOn(g.key(), on); if (M.GameRunning()) S.restartHint = true; }
+            ImGui::PopStyleVar();
+            ImGui::PopStyleColor(3);
+            Tooltip(on ? "On (the game's own switch). Click to switch it off." : "Off on the game's Mods page. Click to switch it on.");
+        } else {
+            Chip("GAME", kMuted);
+        }
+        float tx = p.x + 56 * k;
+        ImGui::SetCursorScreenPos(ImVec2(tx, p.y + 7 * k));
+        {
+            Font f(FB(), 16.0f);
+            ImGui::PushStyleColor(ImGuiCol_Text, g.on ? kInk : A(kInk, 0.5f));
+            ImGui::TextUnformatted(g.displayName().c_str());
+            ImGui::PopStyleColor();
+            ImGui::SameLine();
+            Font f2(FR(), 13.0f);
+            ImGui::SetCursorPosY(ImGui::GetCursorPosY() + 2 * k);
+            std::string sub = (g.version.empty() ? std::string() : "v" + g.version + "  ") + (g.author.empty() ? "" : "by " + g.author);
+            Colored(kMuted, sub.c_str());
+        }
+        ImGui::SetCursorScreenPos(ImVec2(tx, ImGui::GetCursorScreenPos().y + 1 * k));
+        {
+            Font f(FR(), 13.0f);
+            std::string st = g.source == GameMod::Workshop ? "Steam Workshop" : "the game's mods folder";
+            ImU32 c = kMuted;
+            if (g.switchWaits) { st += std::string("  ·  switches ") + (g.on ? "on" : "off") + " at the next game start"; c = kAmber; }
+            else if (!g.missing.empty()) { st += "  ·  needs " + JoinIds(g.missing) + ", which is not on"; c = kRed; }
+            else if (!g.status.empty()) { st += "  ·  " + g.status; c = g.level == 3 ? kRed : g.level == 1 ? kGreen : kMuted; }
+            else if (!g.on) st += "  ·  off";
+            ImGui::PushClipRect(ImVec2(tx, p.y), ImVec2(p.x + w - 150 * k, p.y + rowH), true);
+            Colored(c, Clip(st, 110).c_str());
+            ImGui::PopClipRect();
+            std::string tip = "Mod id " + g.id + "  ·  " + FormatSize(g.sizeBytes) + (g.items ? Fmt("  ·  %d item%s", g.items, g.items == 1 ? "" : "s") : "");
+            if (!g.needIds.empty()) tip += "\nNeeds: " + JoinIds(g.needIds);
+            if (g.level == 3) tip += "\n" + g.status;
+            Tooltip(tip);
+        }
+        ImGui::SetCursorScreenPos(ImVec2(p.x + w - 140 * k, p.y + 14 * k));
+        {
+            Font f(FR(), 13.5f);
+            if (g.source == GameMod::Workshop && g.workshopItem) {
+                if (Btn("STEAM PAGE", Normal, ImVec2(130 * k, 0))) OpenUrl("steam://url/CommunityFilePage/" + std::to_string(g.workshopItem));
+                Tooltip("Its Workshop page in Steam: updates come from Steam by themselves. Unsubscribe there to remove it.");
+            } else if (Btn("OPEN FOLDER", Normal, ImVec2(130 * k, 0))) OpenFolder(g.path);
+        }
+        ImGui::SetCursorScreenPos(after);
+        dl->AddLine(ImVec2(p.x, p.y + rowH), ImVec2(p.x + w, p.y + rowH), A(kRule, 0.45f), std::max(1.0f, k));
+        ImGui::Dummy(ImVec2(1, 1));
+        ImGui::PopID();
+    }
+    return (int)list.size();
+}
+
 void DrawInstalled() {
     Manager& M = Manager::Get();
     float k = K();
@@ -1216,11 +1338,20 @@ void DrawInstalled() {
     }
     auto mods = M.Library().Mods();
     auto jobs = M.Jobs();
-    int updates = 0, problems = 0, off = 0;
+    auto games = M.Library().GameMods();
+    GameFeatures feat = M.Library().Features();
+    std::map<std::string, std::vector<std::string>> needsOf;   // Foreman mod -> ids its official copies need and lack
+    int updates = 0, problems = 0, off = 0, gameCount = 0;
+    for (auto& g : games) {
+        if (g.source == GameMod::Foreman) { if (!g.copyOf.empty()) for (auto& x : g.missing) needsOf[g.copyOf].push_back(x); continue; }
+        gameCount++;
+        if (g.level == 3 || !g.missing.empty()) problems++;
+        if (!g.on) off++;
+    }
     for (auto& m : mods) {
         if (m.update == UpdateState::Available) updates++;
-        if (m.logLevel == 3 || !m.problem.empty()) problems++;
-        if (!m.enabled()) off++;
+        if (m.logLevel == 3 || !m.problem.empty() || needsOf.count(m.folder)) problems++;
+        if (!m.enabled() || m.gameOff) off++;
     }
     // toolbar
     {
@@ -1229,7 +1360,7 @@ void DrawInstalled() {
         ImGui::InputTextWithHint("##filter", "Filter installed mods...", S.filter, sizeof S.filter);
         ImGui::SameLine();
         const char* filters[] = {"All", "Updates", "Problems", "Switched off"};
-        std::string labels[4] = {Fmt("All (%d)", (int)mods.size()), Fmt("Updates (%d)", updates), Fmt("Problems (%d)", problems), Fmt("Off (%d)", off)};
+        std::string labels[4] = {Fmt("All (%d)", (int)mods.size() + gameCount), Fmt("Updates (%d)", updates), Fmt("Problems (%d)", problems), Fmt("Off (%d)", off)};
         (void)filters;
         for (int i = 0; i < 4; i++) {
             ImGui::SameLine(0, 4 * k);
@@ -1297,8 +1428,8 @@ void DrawInstalled() {
     for (auto& m : mods) {
         if (!filt.empty() && !IContains(m.displayName(), filt) && !IContains(m.folder, filt) && !IContains(m.author, filt)) continue;
         if (S.installedFilter == 1 && m.update != UpdateState::Available) continue;
-        if (S.installedFilter == 2 && m.logLevel != 3 && m.problem.empty()) continue;
-        if (S.installedFilter == 3 && m.enabled()) continue;
+        if (S.installedFilter == 2 && m.logLevel != 3 && m.problem.empty() && !needsOf.count(m.folder)) continue;
+        if (S.installedFilter == 3 && m.enabled() && !m.gameOff) continue;
         shown++;
         ImGui::PushID(m.folder.c_str());
         float rowH = 58 * k;
@@ -1319,7 +1450,7 @@ void DrawInstalled() {
         if (m.system) {
             Chip("CORE", kMuted);
         } else {
-            bool on = m.enabled();
+            bool on = m.enabled() && !m.gameOff;   // off on the game's Mods page: off here too, a click puts it on in both
             ImGui::PushStyleColor(ImGuiCol_CheckMark, V(kRed));
             ImGui::PushStyleColor(ImGuiCol_FrameBg, A(kPaper, 1.0f));
             ImGui::PushStyleColor(ImGuiCol_Border, kInk);
@@ -1351,6 +1482,8 @@ void DrawInstalled() {
             if (!m.problem.empty()) { st = m.problem; c = kRed; }
             else if (!m.logStatus.empty()) { st = m.logStatus; c = m.logLevel == 3 ? kRed : m.logLevel == 1 ? kGreen : kMuted; }
             else st = m.enabled() ? "on" : "off";
+            if (m.enabled() && m.gameOff && m.problem.empty()) { st = "switched off on the game's Mods page"; c = kAmber; }
+            else if (m.enabled() && needsOf.count(m.folder) && m.problem.empty()) { st = "the game says it needs " + JoinIds(needsOf[m.folder]) + ", which is not on"; c = kRed; }
             if (!m.conflictsWith.empty() && m.problem.empty() && m.logLevel != 3) { st += Fmt("  ·  shares %d file(s) with %s", m.conflictFiles, m.conflictsWith[0].c_str()); if (c != kRed) c = kAmber; }
             ImGui::PushClipRect(ImVec2(tx, p.y), ImVec2(p.x + w - 150 * k, p.y + rowH), true);
             Colored(c, Clip(st, 110).c_str());
@@ -1383,7 +1516,8 @@ void DrawInstalled() {
         ImGui::Dummy(ImVec2(1, 1));
         ImGui::PopID();
     }
-    if (!shown) {
+    int gameShown = (feat.workshop || feat.modOff) ? DrawGameModRows(games, feat, filt) : 0;
+    if (!shown && !gameShown) {
         ImGui::Dummy(ImVec2(1, 20 * k));
         Font f(FB(), 15.0f);
         Colored(kMuted, mods.empty() ? "No mods installed yet. Find some on the Browse Nexus tab." : "Nothing matches.");

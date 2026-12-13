@@ -73,6 +73,10 @@ struct ModEntry {
     int conflictFiles = 0;
     bool winsConflicts = false;
 
+    // the game's own mods it gives (official\<x>\mod.toml ids; the loader copies them into the player's profile)
+    std::vector<std::string> gameIds;
+    bool gameOff = false;         // one of them is switched off on the game's Mods page
+
     // Nexus
     bool linked = false;
     NexusLink nexus;
@@ -105,6 +109,36 @@ struct LoaderInfo {
 struct IniSetting {
     std::string key, value, help;   // help: the comment lines above it
     int line = -1;
+};
+
+// The game's own mods (gamemods.cpp): what its Mods page lists. Dirt Town reads them from the player's profile,
+// %APPDATA%\Dirt Town\<id>\mods\<folder> (the player's, and the copies Foreman makes of mods' official folders) and,
+// from staging2 (3c3449b46d64) on, \workshop-mods\<item> (its snapshots of the Steam Workshop items the player
+// subscribed to). The game's On/Off switch is a [[mod_off]] id = '<id>' table in the profile's settings.machine.toml.
+struct GameMod {
+    enum Source { Player, Workshop, Foreman } source = Player;
+    std::string id, name, author, version;    // mod.toml
+    int format = 0, items = 0;                // format = 2, [[item]] count
+    uint64_t workshopItem = 0;
+    std::string copyOf;                       // Foreman: the mod folder whose official copy this is
+    fs::path path;
+    uint64_t sizeBytes = 0;
+    bool on = true;                           // not in the game's [[mod_off]] list (or a switch waiting says so)
+    bool switchWaits = false;                 // a switch waits for the game to close
+    std::vector<std::string> needIds;         // [[requires]] ids
+    std::vector<std::string> missing;         // of those, the ones no mod that is on gives
+    std::string status;                       // from the game's log: "loaded", "not loaded: ...", "switched off"
+    int level = 0;                            // 0 none, 1 ok, 3 error
+    std::string key() const;                 // "workshop:<item>" (share codes, reports) or "game:<id>"
+    std::string displayName() const { return name.empty() ? id : name; }
+    std::string steamUrl() const;             // the Workshop page ("" when not from the Workshop)
+};
+
+// What the Dirt Town build on disk can do (read from dirttown.exe; the public 0.2.0 build has none of it)
+struct GameFeatures {
+    bool modOff = false;      // the Mods page's On/Off switch ([[mod_off]])
+    bool workshop = false;    // Steam Workshop mods (workshop-mods)
+    bool needs = false;       // [[requires]] in mod.toml
 };
 
 // A change that has to wait until the game is closed (its DLLs are locked while it runs).
@@ -153,6 +187,15 @@ public:
                         const std::string& error);
     void SetSuggestions(const std::map<std::string, int>& folderToNexusId);
 
+    // ---- the game's own mods (gamemods.cpp; read by Scan)
+    std::vector<GameMod> GameMods() const;              // a copy; empty when the game has neither Workshop nor On/Off
+    GameFeatures Features() const;
+    fs::path GameProfile() const;                       // the player's profile folder the game uses ("" unknown)
+    bool FindGameMod(const std::string& key, GameMod& out) const;   // by key() or by id
+    // The game's On/Off of one of its mods (by mod.toml id). While the game runs it reads the file only at its start
+    // and writes it back on its own: the switch is written now and again once the game has closed.
+    bool SetGameModOn(const std::string& id, bool on, bool gameRunning, std::string* msg);
+
     // ---- profiles: named sets of enabled mods
     std::vector<std::string> Profiles() const;
     bool SaveProfile(const std::string& name);
@@ -166,6 +209,7 @@ public:
     // ---- pending changes
     std::vector<PendingOp> Pending() const;
     bool HasPending() const;
+    void ReloadPending() { loadPending(); }   // what another Foreman (the game's) queued since
     // Applies what it can (call with the game closed). Returns the number left (0 = all done).
     int ApplyPending(std::vector<std::string>* log);
     void ClearPending();
@@ -187,6 +231,9 @@ private:
     std::map<std::string, UpdInfo> updates_;
     std::vector<PendingOp> pending_;
     int64_t generation_ = 0;
+    std::vector<GameMod> gameMods_;
+    GameFeatures features_;
+    fs::path profile_;
 
     void loadLinks();
     void saveLinks();
@@ -210,6 +257,18 @@ TomlInfo ParseModToml(const std::string& text);
 std::vector<std::string> TomlStringArray(const std::string& raw);   // ["a", "b"] -> {a, b}
 // Rewrites (or adds) the top-level "enabled = ..." line of a mod.toml, keeping everything else.
 std::string SetTomlEnabled(const std::string& text, bool enabled);
+
+// gamemods.cpp
+GameFeatures ReadGameFeatures(const fs::path& gameDir);           // cached by the exe's time and size
+fs::path FindGameProfile();                                       // %APPDATA%\Dirt Town\<id> the game used last
+// Reads the profile's mods and Workshop snapshots, the game's log and its On/Off list; marks Foreman's mods whose
+// official copies the game switched off. pending: the switches that wait for the game to close.
+std::vector<GameMod> ScanGameMods(const fs::path& profile, const fs::path& gameDir, std::vector<ModEntry>& foreman,
+                                  const std::vector<PendingOp>& pending);
+// Adds or removes the [[mod_off]] table of one id in <profile>\settings.machine.toml (everything else kept)
+bool WriteModOff(const fs::path& profile, const std::string& id, bool on, std::string* err);
+std::string SetModOffText(const std::string& text, const std::string& id, bool on);
+std::vector<std::string> TomlRequires(const std::string& modToml);   // [[requires]] id = "..."
 
 // Where the mod folders are inside an extracted archive (the loader's own rules), for the installer.
 struct ArchivePlan {

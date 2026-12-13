@@ -9,6 +9,9 @@
 // and when it differs from the build the player last confirmed, it shows how each mod that is on does on the new build:
 // what other Foreman players' last starts on it say (counts only, from finepointinteractive.com) and what this PC's last
 // start said. It switches off the ones that fail only when the player clicks for it.
+//
+// Steam Workshop mods (staging2 on) go in both as "workshop:<item>": a share code lists them for the friend to
+// subscribe to on Steam (Foreman opens each item's page), and the guard shows how they do on the new build.
 #include "manager.h"
 
 #include "http.h"
@@ -69,6 +72,14 @@ void Manager::CreatePack(bool withSettings, const std::string& title) {
             if (withSettings && !m.configIni.empty() && ReadFileText(m.configIni, ini) && ini.size() < 16384) o.set("settings", ini);
             mods.push(o);
         }
+        for (auto& g : lib_.GameMods()) {
+            if (g.source != GameMod::Workshop || !g.on || !g.workshopItem) continue;
+            Json o = Json::object();
+            o.set("folder", g.key());
+            o.set("name", g.displayName());
+            if (!g.version.empty()) o.set("version", g.version);
+            mods.push(o);
+        }
         std::string err;
         std::string code;
         if (!mods.size()) err = "No mods are switched on to share.";
@@ -111,6 +122,7 @@ void Manager::LoadPack(const std::string& raw) {
                 p.title = pk["title"].str();
                 p.uses = j["uses"].i32();
                 auto mine = lib_.Mods();
+                auto games = lib_.GameMods();
                 std::set<std::string> matched;
                 for (auto& o : pk["mods"].items()) {
                     PackEntry e;
@@ -120,6 +132,20 @@ void Manager::LoadPack(const std::string& raw) {
                     e.nexusId = o["nexusId"].i32();
                     e.fileId = o["fileId"].i32();
                     e.settings = o["settings"].str();
+                    if (StartsWith(e.folder, "workshop:")) {
+                        e.workshopItem = _strtoui64(e.folder.c_str() + 9, nullptr, 10);
+                        e.settings.clear();
+                        const GameMod* g = nullptr;
+                        for (auto& x : games) if (x.workshopItem && x.workshopItem == e.workshopItem) { g = &x; break; }
+                        if (g) {
+                            matched.insert(g->key());
+                            e.haveFolder = g->key();
+                            e.haveVersion = g->version;
+                            e.status = g->on ? PackEntry::Have : PackEntry::HaveOff;
+                        } else e.status = PackEntry::Missing;
+                        if (e.workshopItem) p.mods.push_back(e);
+                        continue;
+                    }
                     const ModEntry* have = nullptr;
                     for (auto& m : mine) if (!m.system && e.nexusId && m.linked && m.nexus.modId == e.nexusId) { have = &m; break; }
                     if (!have) for (auto& m : mine) if (!m.system && Lower(m.folder) == Lower(e.folder)) { have = &m; break; }
@@ -135,6 +161,7 @@ void Manager::LoadPack(const std::string& raw) {
                     p.mods.push_back(e);
                 }
                 for (auto& m : mine) if (!m.system && m.enabled() && !matched.count(m.folder)) p.extra.push_back(m.folder);
+                for (auto& g : games) if (g.source == GameMod::Workshop && g.on && !matched.count(g.key())) p.extra.push_back(g.key());
             }
         }
         { std::lock_guard<std::mutex> lk(mu_); pack_ = p; }
@@ -148,8 +175,17 @@ void Manager::ApplyPack(bool installMissing, bool updateDifferent, bool switchOf
     { std::lock_guard<std::mutex> lk(mu_); pack_.state = "applying"; }
     bump();
     post(0, [this, p, installMissing, updateDifferent, switchOffOthers, applySettings] {
-        int installs = 0, switched = 0, settings = 0;
+        int installs = 0, switched = 0, settings = 0, subscribe = 0;
         for (auto& e : p.mods) {
+            if (e.workshopItem) {
+                // Steam Workshop: the friend subscribes on Steam (its page opens in the Steam client); on/off is the game's
+                if (e.status == PackEntry::Missing && installMissing && subscribe < 12) {
+                    OpenUrl("steam://url/CommunityFilePage/" + std::to_string(e.workshopItem));
+                    subscribe++;
+                }
+                if (e.status == PackEntry::HaveOff) { SetGameModOn(e.haveFolder, true); switched++; }
+                continue;
+            }
             bool get = (e.status == PackEntry::Missing && installMissing) || (e.status == PackEntry::OtherVersion && updateDifferent);
             if (get && e.nexusId) {
                 // the shared file when Nexus still has it, else the mod's current file
@@ -174,11 +210,13 @@ void Manager::ApplyPack(bool installMissing, bool updateDifferent, bool switchOf
                 if (WriteFileAtomic(ini, e.settings)) settings++;
             }
         }
-        if (switchOffOthers) for (auto& f : p.extra) { SetEnabled(f, false); switched++; }
+        if (switchOffOthers)
+            for (auto& f : p.extra) { if (StartsWith(f, "workshop:")) SetGameModOn(f, false); else SetEnabled(f, false); switched++; }
         { std::lock_guard<std::mutex> lk(mu_); pack_.state = "applied"; }
         std::string what = Fmt("%s: %d download%s started", p.code.c_str(), installs, installs == 1 ? "" : "s");
         if (switched) what += Fmt(", %d mod%s switched", switched, switched == 1 ? "" : "s");
         if (settings) what += Fmt(", settings of %d mod%s copied", settings, settings == 1 ? "" : "s");
+        if (subscribe) what += Fmt(", %d Steam Workshop page%s opened: subscribe there", subscribe, subscribe == 1 ? "" : "s");
         Notify(1, what + (installs ? ". Click \"Manual download\" on each Nexus page that opens." : "."));
         Log("share code %s used: %d installs, %d switched, %d settings", p.code.c_str(), installs, switched, settings);
         bump();
@@ -274,6 +312,24 @@ void Manager::fetchGuard(const std::string& build) {
         row.suggestOff = StartsWith(row.local, "failed") || (row.local.empty() && row.fail > 0 && row.fail > row.ok);
         rows.push_back(row);
     }
+    // Steam Workshop mods that are on (what the game's own log said at its last start)
+    for (auto& g : lib_.GameMods()) {
+        if (g.source != GameMod::Workshop || !g.on || !g.workshopItem) continue;
+        GuardRow row;
+        row.folder = g.key();
+        row.name = g.displayName() + " (Steam Workshop)";
+        row.version = g.version;
+        for (auto& h : j["mods"].items()) {
+            if (h["folder"].str() != row.folder) continue;
+            row.ok = h["ok"].i32();
+            row.fail = h["fail"].i32();
+            row.reason = h["reason"].str();
+        }
+        if (startedOnIt && g.level == 3) row.local = "failed: " + g.status;
+        else if (startedOnIt && g.level == 1) row.local = "loaded";
+        row.suggestOff = StartsWith(row.local, "failed") || (row.local.empty() && row.fail > 0 && row.fail > row.ok);
+        rows.push_back(row);
+    }
     std::sort(rows.begin(), rows.end(), [](const GuardRow& a, const GuardRow& b) {
         if (a.suggestOff != b.suggestOff) return a.suggestOff;
         return Lower(a.name) < Lower(b.name);
@@ -293,7 +349,11 @@ void Manager::fetchGuard(const std::string& build) {
 int Manager::GuardSwitchOffFailing() {
     GuardState g = Guard();
     int n = 0;
-    for (auto& r : g.rows) if (r.suggestOff) { SetEnabled(r.folder, false); n++; }
+    for (auto& r : g.rows) {
+        if (!r.suggestOff) continue;
+        if (StartsWith(r.folder, "workshop:")) SetGameModOn(r.folder, false); else SetEnabled(r.folder, false);
+        n++;
+    }
     if (n) {
         Notify(1, Fmt("Switched off %d mod%s that do%s not work on this Dirt Town version. Switch them on again in Installed once they are updated.",
                       n, n == 1 ? "" : "s", n == 1 ? "es" : ""));

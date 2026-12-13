@@ -51,6 +51,7 @@ struct Settings {
 struct PackEntry {
     std::string folder, name, version, settings;
     int nexusId = 0, fileId = 0;
+    uint64_t workshopItem = 0;          // a Steam Workshop mod (folder "workshop:<item>")
     enum Status { Have, HaveOff, OtherVersion, Missing, NotOnNexus } status = Missing;
     std::string haveFolder, haveVersion;   // the player's copy, when they have one
 };
@@ -192,6 +193,8 @@ public:
 
     // ---- the installed mods
     void SetEnabled(const std::string& folder, bool on);
+    // the game's own mods (Steam Workshop and the player's): its Mods page's On/Off, by GameMod::key() or mod id
+    void SetGameModOn(const std::string& key, bool on);
     void Uninstall(const std::string& folder);
     void UpdateMod(const std::string& folder);
     void UpdateAll();

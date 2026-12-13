@@ -493,6 +493,30 @@ std::vector<fs::path> Profiles() {
     return out;
 }
 
+// The game's own On/Off switches Foreman made while the game ran (mods\.manager\pending.json, op "game_mod"): the
+// game wrote its settings back from memory since, so they go in again now, before it reads them.
+static void ApplyGameModSwitches() {
+    State& s = S();
+    fs::path f = s.modsDir / L".manager" / L"pending.json";
+    std::string text;
+    if (!dtmm::ReadFileText(f, text) || text.find("game_mod") == std::string::npos) return;
+    dtmm::Json j = dtmm::Json::parse(text);
+    dtmm::Json left = dtmm::Json::array();
+    int done = 0;
+    for (auto& o : j["ops"].items()) {
+        if (o["op"].str() != "game_mod") { left.push(o); continue; }
+        std::string err;
+        if (dtmm::WriteModOff(dtmm::P(o["note"].str()), o["from"].str(), o["to"].str() == "on", &err)) {
+            done++;
+            Log("game mod %s: switched %s on the game's Mods page", o["from"].str().c_str(), o["to"].str().c_str());
+        } else { left.push(o); Log("game mod %s: could not switch it (%s)", o["from"].str().c_str(), err.c_str()); }
+    }
+    if (!done) return;
+    std::error_code ec;
+    if (left.size() == 0) fs::remove(f, ec);
+    else { dtmm::Json out = dtmm::Json::object(); out.at("ops") = left; dtmm::WriteFileAtomic(f, out.dump(true)); }
+}
+
 static void CopyIntoProfiles() {
     State& s = S();
     std::error_code ec;
@@ -677,6 +701,7 @@ static void Start() {
         HookReader();
         SetupSpawner();          // before the code mods, so a mod's hook on the same call chains onto Foreman's
         SetupMouse();
+        ApplyGameModSwitches();
         CopyIntoProfiles();
         LoadCodeMods();
     } else {

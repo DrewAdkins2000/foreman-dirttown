@@ -23,7 +23,7 @@ set LIBS=user32.lib gdi32.lib advapi32.lib shell32.lib ole32.lib oleaut32.lib uu
 for %%d in (build\obj\core build\obj\imgui_game build\obj\imgui_desk build\obj\ui_game build\obj\ui_desk build\obj\mod build\obj\app build\out) do if not exist %%d mkdir %%d
 
 echo == core
-cl %CXXFLAGS% /c /Fobuild\obj\core\ /Fdbuild\obj\core\ src\core\util.cpp src\core\json.cpp src\core\http.cpp src\core\nexus.cpp src\core\platform.cpp src\core\modlib.cpp src\core\manager.cpp src\core\packs.cpp src\core\bbcode.cpp || goto :fail
+cl %CXXFLAGS% /c /Fobuild\obj\core\ /Fdbuild\obj\core\ src\core\util.cpp src\core\json.cpp src\core\http.cpp src\core\nexus.cpp src\core\platform.cpp src\core\modlib.cpp src\core\manager.cpp src\core\packs.cpp src\core\gamemods.cpp src\core\bbcode.cpp || goto :fail
 
 echo == Dear ImGui (the game's build settings)
 if not exist build\obj\imgui_game\imgui.obj (
@@ -47,7 +47,7 @@ echo == Foreman (version.dll)
 if not exist build\obj\loader mkdir build\obj\loader
 cl %CXXFLAGS% %GAMECFG% /Isrc\loader /c /Fobuild\obj\loader\ /Fdbuild\obj\loader\ src\loader\loader.cpp src\loader\frame.cpp src\loader\api.cpp src\loader\spawner.cpp src\loader\mouse.cpp src\loader\compat.cpp || goto :fail
 rc /nologo /fo build\obj\loader\version.res src\loader\version.rc || goto :fail
-link /nologo /DLL /DEBUG /OPT:REF /OPT:ICF /DEF:src\loader\version.def /OUT:build\out\version.dll /PDB:build\out\foreman.pdb build\obj\loader\*.obj build\obj\loader\version.res build\obj\core\util.obj build\obj\core\json.obj build\obj\core\modlib.obj build\obj\imgui_game\*.obj %LIBS% || goto :fail
+link /nologo /DLL /DEBUG /OPT:REF /OPT:ICF /DEF:src\loader\version.def /OUT:build\out\version.dll /PDB:build\out\foreman.pdb build\obj\loader\*.obj build\obj\loader\version.res build\obj\core\util.obj build\obj\core\json.obj build\obj\core\modlib.obj build\obj\core\gamemods.obj build\obj\imgui_game\*.obj %LIBS% || goto :fail
 
 echo == DirtTownModManager.exe
 cl %CXXFLAGS% %DESKCFG% /c /Fobuild\obj\app\ /Fdbuild\obj\app\ src\app\app_main.cpp src\host\dx11_host.cpp || goto :fail

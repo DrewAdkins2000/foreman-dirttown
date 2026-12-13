@@ -118,6 +118,7 @@ void Manager::periodic() {
             if (run != gameRunning_.load()) {
                 gameRunning_ = run;
                 bump();
+                if (!run) lib_.ReloadPending();   // the game's Foreman may have queued changes
                 if (!run && lib_.HasPending()) {
                     // the game closed: finish what waited for it
                     std::vector<std::string> log;
@@ -1086,6 +1087,19 @@ void Manager::SetEnabled(const std::string& folder, bool on) {
         bool ok = lib_.SetEnabled(folder, on, GameRunning(), &msg);
         if (!ok) Notify(3, msg);
         else if (GameRunning()) Notify(0, msg);
+        // on in Foreman is on in the game too: its official copies leave the game's [[mod_off]] list
+        ModEntry m;
+        if (ok && on && lib_.Find(folder, m) && m.gameOff)
+            for (auto& id : m.gameIds) { std::string x; lib_.SetGameModOn(id, true, GameRunning(), &x); }
+    });
+}
+void Manager::SetGameModOn(const std::string& key, bool on) {
+    post(0, [this, key, on] {
+        GameMod g;
+        std::string id = lib_.FindGameMod(key, g) ? g.id : key;
+        std::string msg;
+        bool ok = lib_.SetGameModOn(id, on, GameRunning(), &msg);
+        Notify(ok ? (GameRunning() ? 0 : 1) : 3, msg);
     });
 }
 void Manager::Uninstall(const std::string& folder) {
@@ -1404,6 +1418,22 @@ void Manager::checkIn() {
         }
         mods.push(o);
         sig += m.folder + "@" + m.version + ":" + status + ";";
+    }
+    // Steam Workshop mods that are on, as "workshop:<item>" (the site keeps any folder name)
+    for (auto& g : lib_.GameMods()) {
+        if (g.source != GameMod::Workshop || !g.on || !g.workshopItem) continue;
+        Json o = Json::object();
+        o.set("folder", g.key());
+        o.set("name", g.displayName());
+        if (!g.version.empty()) o.set("version", g.version);
+        std::string status = g.level == 1 ? "ok" : g.level == 3 ? "fail" : "";
+        if (!status.empty() && li.gameBuild.size() == 12) {
+            o.set("status", status);
+            o.set("build", li.gameBuild);
+            if (status == "fail") o.set("reason", g.status.substr(0, 120));
+        }
+        mods.push(o);
+        sig += g.key() + "@" + g.version + ":" + status + ";";
     }
     if (sig != lastModsSig_ || NowUnix() - lastModsSent_ >= 3600) b.set("mods", mods);
     Json ev = Json::array();
