@@ -279,6 +279,7 @@ private:
     std::string lastModsSig_;
     int64_t lastModsSent_ = 0, lastCheckIn_ = 0;
     void installRequirements(int modId, const std::string& modName);
+    void needsNewerLoader(const std::vector<std::string>& folders, const std::string& modName);
     void watchDownloads();            // picks up files the browser saved for jobs that wait for them
     std::map<std::wstring, int64_t> seenDownloads_;
     std::set<std::wstring> rejectedDownloads_;   // "path|size|time" of downloads that turned out unfinished or not a mod

@@ -628,7 +628,7 @@ bool ModIsLoaded(const std::string& folder) {
 // ------------------------------------------------------------------------------------------------ HookCall
 static std::map<uint32_t, void*> g_hooked;   // call site -> current target
 
-int HookCallImpl(const char* mod, uint32_t site, uint32_t target, void* fn, void** orig) {
+static int HookCallAt(const char* mod, uint32_t site, uint32_t target, void* fn, void** orig, bool over) {
     std::lock_guard<std::recursive_mutex> lk(Mutex());
     uint8_t* at = S().base + site;
     MEMORY_BASIC_INFORMATION mbi;
@@ -639,12 +639,20 @@ int HookCallImpl(const char* mod, uint32_t site, uint32_t target, void* fn, void
     if (at[0] != 0xE8 && at[0] != 0xE9) { Log("%s: HookCall at +0x%x: not a call or jmp (another game build?)", mod, site); return 0; }
     uint8_t* cur = at + 5 + *(int32_t*)(at + 1);
     auto prev = g_hooked.find(site);
+    bool theirs = false;
     if (prev == g_hooked.end() && cur != S().base + target) {
-        Log("%s: HookCall at +0x%x: it calls +0x%llx, not +0x%x (another game build?)", mod, site, (unsigned long long)(cur - S().base), target);
-        return 0;
+        // outside the game's code: another loader's hook (its thunk lies near the game, not in it)
+        auto nt = (IMAGE_NT_HEADERS*)(S().base + ((IMAGE_DOS_HEADER*)S().base)->e_lfanew);
+        bool inGame = cur >= S().base && cur < S().base + nt->OptionalHeader.SizeOfImage;
+        if (!over || inGame) {
+            Log("%s: HookCall at +0x%x: it calls +0x%llx, not +0x%x (another game build?)", mod, site, (unsigned long long)(cur - S().base), target);
+            return 0;
+        }
+        theirs = true;
     }
-    // the previous target: the game's function, or the mod that hooked this call before
-    void* before = prev == g_hooked.end() ? (void*)(S().base + target) : prev->second;
+    // the previous target: the game's function, the mod that hooked this call before, or another loader's hook
+    void* before = theirs ? (void*)cur : prev == g_hooked.end() ? (void*)(S().base + target) : prev->second;
+    if (theirs) Log("%s: the call at dirttown.exe+0x%x is hooked by another loader already: Foreman's hook calls theirs", mod, site);
     auto thunk = (uint8_t*)AllocNear(at, 64);
     if (!thunk) { Log("%s: HookCall: no memory near the game", mod); return 0; }
     WriteAbsJump(thunk, fn);
@@ -659,6 +667,9 @@ int HookCallImpl(const char* mod, uint32_t site, uint32_t target, void* fn, void
     return 1;
 }
 
+int HookCallImpl(const char* mod, uint32_t site, uint32_t target, void* fn, void** orig) { return HookCallAt(mod, site, target, fn, orig, false); }
+int HookCallOver(const char* mod, uint32_t site, uint32_t target, void* fn, void** orig) { return HookCallAt(mod, site, target, fn, orig, true); }
+
 // ------------------------------------------------------------------------------------------------ crash note
 static LPTOP_LEVEL_EXCEPTION_FILTER g_prevFilter = nullptr;
 static LONG WINAPI CrashFilter(EXCEPTION_POINTERS* e) {
@@ -669,6 +680,38 @@ static LONG WINAPI CrashFilter(EXCEPTION_POINTERS* e) {
         GetModuleFileNameW(h, name, MAX_PATH);
     Log("CRASH %08lx at %s+0x%llx", e->ExceptionRecord->ExceptionCode, U8(fs::path(name).filename()).c_str(),
         (unsigned long long)((uint8_t*)addr - (uint8_t*)h));
+    // the calls that led there (module+offset), so a report says which code ran; repeats are counted, not listed
+    {
+        static char line[2048];   // static: a stack overflow leaves little room
+        CONTEXT c = *e->ContextRecord;
+        int n = 0, len = 0, rep = 0;
+        DWORD64 last = 0;
+        line[0] = 0;
+        for (int i = 0; i < 256 && c.Rip && len < (int)sizeof line - 80; i++) {
+            DWORD64 imageBase = 0;
+            auto fe = RtlLookupFunctionEntry(c.Rip, &imageBase, nullptr);
+            if (c.Rip == last) rep++;
+            else {
+                if (rep) len += _snprintf_s(line + len, sizeof line - len, _TRUNCATE, " (x%d)", rep + 1);
+                rep = 0;
+                HMODULE m = nullptr;
+                char mn[MAX_PATH] = "?";
+                if (GetModuleHandleExA(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT, (LPCSTR)c.Rip, &m)) {
+                    GetModuleFileNameA(m, mn, MAX_PATH);
+                    char* b = strrchr(mn, '\\');
+                    if (b) memmove(mn, b + 1, strlen(b));
+                }
+                if (n++ < 24) len += _snprintf_s(line + len, sizeof line - len, _TRUNCATE, "%s%s+0x%llx", n > 1 ? " < " : "", mn,
+                                                 (unsigned long long)(c.Rip - (DWORD64)m));
+            }
+            last = c.Rip;
+            if (!fe) { c.Rip = *(DWORD64*)c.Rsp; c.Rsp += 8; continue; }   // a leaf function
+            void* hd = nullptr; DWORD64 fr = 0;
+            RtlVirtualUnwind(UNW_FLAG_NHANDLER, imageBase, c.Rip, fe, &c, &hd, &fr, nullptr);
+        }
+        if (rep) _snprintf_s(line + len, sizeof line - len, _TRUNCATE, " (x%d)", rep + 1);
+        Log("CRASH calls: %s", line);
+    }
     return g_prevFilter ? g_prevFilter(e) : EXCEPTION_CONTINUE_SEARCH;
 }
 
@@ -744,6 +787,15 @@ static void Start() {
             WriteIni(m);
             for (auto& d : m.dlls) if (LoadLibraryW(d.c_str())) { s.codeMods++; Log("code mod loaded: %s", dtmm::Replace(U8(d), "\\", "/").c_str()); }
         }
+        // Foreman's windows need the mouse (on top of the other loader's own cursor hooks, if it has any)
+        SetupMouse();
+        // the F10 spawner is Foreman's own: set it up too, a little later, once the other loader's mods made their hooks
+        HANDLE t = CreateThread(nullptr, 0, [](void*) -> DWORD {
+            Sleep(10 * 1000);
+            SetupSpawner();
+            return 0;
+        }, nullptr, 0, nullptr);
+        if (t) CloseHandle(t);
     }
     StartFrameHook();
     {

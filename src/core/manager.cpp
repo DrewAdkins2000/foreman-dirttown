@@ -434,9 +434,10 @@ void Manager::computeSuggestions() {
         if (best) sugg[m.folder] = best;
     }
     lib_.SetSuggestions(sugg);
-    // the community loader's notes folder is not a mod to update: Foreman replaces that loader
+    // the community loader's notes folder is not a mod to update: Foreman replaces that loader, unless it runs
+    // alongside Foreman (then it is updated like a mod)
     ModEntry ml;
-    if (lib_.Find(kLoaderFolder, ml) && ml.linked) lib_.Unlink(kLoaderFolder);
+    if (lib_.Find(kLoaderFolder, ml) && ml.linked && lib_.Loader().chainedMlVersion.empty()) lib_.Unlink(kLoaderFolder);
 }
 
 // ================================================================================================ updates
@@ -476,7 +477,8 @@ void Manager::checkUpdatesNow() {
         const nexus::ModSummary* nm = nullptr;
         for (auto& n : index) if (n.modId == l.modId) { nm = &n; break; }
         bool isLoader = Lower(m.folder) == kLoaderFolder;
-        std::string installedVersion = isLoader ? lib_.Loader().version : l.version;
+        std::string chainedMl = lib_.Loader().chainedMlVersion;
+        std::string installedVersion = isLoader ? (chainedMl.empty() ? lib_.Loader().version : chainedMl) : l.version;
         if (isLoader && !lib_.Loader().installed) {
             lib_.SetUpdateState(m.folder, UpdateState::Failed, nm ? nm->version : "", 0, "version.dll is missing: repair it on the Mod Loader tab");
             continue;
@@ -620,6 +622,20 @@ std::vector<std::pair<int, std::string>> Manager::Requirements(int modId) {
         add(id, FindNexusMod(id, s) ? s.name : Fmt("Nexus mod %d", id));
     }
     return out;
+}
+
+// A mod made for Dirt Town Mod Loader 2.4 or newer uses what Foreman's own loader does not have (that loader's Luau
+// libraries, site edits, its settings): the Dirt Town Mod Loader comes in to run alongside Foreman.
+void Manager::needsNewerLoader(const std::vector<std::string>& folders, const std::string& modName) {
+    if (!GetSettings().autoRequirements || !lib_.Loader().chainedMlVersion.empty()) return;
+    for (auto& f : folders) {
+        ModEntry m;
+        if (!lib_.Find(f, m) || m.loaderVersion.empty() || CompareVersions(m.loaderVersion, "2.4") < 0) continue;
+        Log("%s is made for Dirt Town Mod Loader %s: installing that loader alongside Foreman", modName.c_str(), m.loaderVersion.c_str());
+        Notify(0, modName + " is made for Dirt Town Mod Loader " + m.loaderVersion + ": installing it to run alongside Foreman.");
+        Install(kLoaderNexusId, 0, false, true, modName);
+        return;
+    }
 }
 
 void Manager::installRequirements(int modId, const std::string& modName) {
@@ -987,6 +1003,7 @@ void Manager::runJob(int id) {
     });
     for (auto& f : r.folders) lib_.SetUpdateState(f, UpdateState::UpToDate, file.version, 0, "");
     if (j.modId && !j.isLoader) installRequirements(j.modId, j.modName);
+    if (j.modId && !j.isLoader) needsNewerLoader(r.folders, j.modName);
     RecordEvent(j.isUpdate ? "mod_updated" : "mod_installed", j.modName + (file.version.empty() ? "" : " " + file.version));
     std::string what = j.isUpdate ? "Updated " : "Installed ";
     Notify(1, what + j.modName + (file.version.empty() ? "" : " " + file.version) +

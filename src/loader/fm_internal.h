@@ -18,7 +18,7 @@ namespace fm {
 namespace fs = std::filesystem;
 
 constexpr const char* kName = "Foreman Mod Loader";
-constexpr const char* kVersion = "2.0.2";
+constexpr const char* kVersion = "2.0.3";
 constexpr const char* kCompatVersion = "2.3.1";   // the Dirt Town Mod Loader API level it answers to (MLApi v5)
 
 struct Setting { std::string name, def, help; };
@@ -67,6 +67,9 @@ bool KeyDown(const std::string& combo);        // the game's window must be in f
 bool KeyPressedEdge(const std::string& mod, const std::string& name);
 bool ModIsLoaded(const std::string& folder);
 int HookCallImpl(const char* mod, uint32_t site, uint32_t target, void* fn, void** orig);
+// as HookCallImpl, but when another loader (one Foreman chains) already hooked this call, Foreman's hook goes on top
+// and calls theirs
+int HookCallOver(const char* mod, uint32_t site, uint32_t target, void* fn, void** orig);
 
 std::vector<std::filesystem::path> Profiles();   // the game's player profiles (%APPDATA%\Dirt Town\<id>)
 

@@ -45,7 +45,9 @@ SendBackFn g_sendBack = nullptr;
 StepFn g_stepOrig = nullptr;
 void* g_site = nullptr;               // the site of the last step (null: no site yet)
 int64_t g_siteTick = 0;
-std::string g_status = "not set up";  // why the spawner is off, when it is
+std::string g_status = "it is still starting, try again in a few seconds";  // why the spawner is off, when it is (under g_statusMu: the UI reads it)
+std::mutex g_statusMu;
+void SetStatus(const std::string& s) { std::lock_guard<std::mutex> lk(g_statusMu); g_status = s; }
 
 std::mutex g_mu;
 struct Ask { bool remove; std::string cls; };
@@ -252,7 +254,7 @@ void RunSpawn(void* site, const std::string& cls) {
     if (faulted) {
         Log("spawner: %s: the game's spawn stopped with an error; the spawner is off until the game restarts", cls.c_str());
         g_spawn = nullptr;
-        g_status = "the game's spawn did not work on this build";
+        SetStatus("the game's spawn did not work on this build");
         Answer(Pretty(cls) + ": the game's spawn did not work on this game version. The spawner is off.");
         return;
     }
@@ -516,7 +518,7 @@ void SetupSpawner() {
         if (SpawnerFromCompat(im, &sp, &st, &ca)) { spawn = sp; step = st; stepCalls = {ca}; how = "remote"; }
         else {
             g_spawn = nullptr;
-            g_status = "the game's spawn routine was not found on this game version";
+            SetStatus("the game's spawn routine was not found on this game version");
             SetHealth([](Health& h) { h.spawner = "off"; if (h.compat.empty()) h.compat = "missing"; });
             Log("spawner: off on this game version");
             return;
@@ -613,7 +615,8 @@ void SetupSpawner() {
     int hooked = 0;
     for (auto call : stepCalls) {
         void* orig = nullptr;
-        if (HookCallImpl("foreman", (uint32_t)(call - im.base), (uint32_t)(step - im.base), (void*)&StepHook, &orig)) {
+        auto hook = S().chainMl ? HookCallOver : HookCallImpl;      // with another loader: on top of its hook, if it has one here
+        if (hook("foreman", (uint32_t)(call - im.base), (uint32_t)(step - im.base), (void*)&StepHook, &orig)) {
             if (!g_stepOrig) g_stepOrig = (StepFn)orig;
             hooked++;
             break;                                       // one site step a frame is enough
@@ -621,12 +624,12 @@ void SetupSpawner() {
     }
     if (!hooked || !g_stepOrig) {
         g_spawn = nullptr;
-        g_status = "the site's step could not be hooked";
+        SetStatus("the site's step could not be hooked");
         SetHealth([](Health& h) { h.spawner = "off"; });
         Log("spawner: off: the call of the site's step could not be hooked");
         return;
     }
-    g_status.clear();
+    SetStatus("");
     SetHealth([&](Health& h) { h.spawner = how; });
     Log("spawner: ready (spawn beside +0x%llx, step +0x%llx%s)", (unsigned long long)(spawn - im.base), (unsigned long long)(step - im.base),
         how == "remote" ? ", from the fix-up file" : "");
@@ -635,7 +638,8 @@ void SetupSpawner() {
 // ---------------------------------------------------------------- the API's side (any thread)
 int SpawnerState(char* out, int n) {
     // 1 ready in a site, 0 ready but no site, -1 off (out: why)
-    std::string why = g_status;
+    std::string why;
+    { std::lock_guard<std::mutex> lk(g_statusMu); why = g_status; }
     int state = !g_spawn ? -1 : (g_site && (int64_t)GetTickCount64() - g_siteTick < 3000) ? 1 : 0;
     if (state == 0) why = "load into a site first";
     if (out && n > 0) { strncpy_s(out, n, why.c_str(), _TRUNCATE); }

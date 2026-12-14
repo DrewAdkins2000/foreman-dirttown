@@ -635,6 +635,14 @@ void ModLibrary::Scan() {
         if (lf == kLoaderFolder) {
             m.name = "Dirt Town Mod Loader notes";
             m.description = "Notes and SDK of the community loader. Foreman runs mods made for it; this folder is not used.";
+            for (auto& e : fs::directory_iterator(game, ec)) {
+                std::string n = Lower(U(e.path().filename()));
+                if (e.is_regular_file(ec) && n.rfind("foreman_chain_", 0) == 0 && EndsWith(n, ".dll") && IContains(FileProductName(e.path()), "Dirt Town Mod Loader")) {
+                    m.name = "Dirt Town Mod Loader " + FileVersionString(e.path());
+                    m.description = "Runs alongside Foreman for mods made for it (its Luau libraries, site edits and settings in mod_configs\\mod_loader.ini). Foreman keeps its manager and the F10 spawner.";
+                    m.version = FileVersionString(e.path());
+                }
+            }
             m.readable = true; m.problem.clear();
         }
         if (lf == "foreman") {
@@ -739,6 +747,7 @@ void ModLibrary::Scan() {
         if (!e.is_regular_file(ec) || n.rfind("foreman_chain_", 0) != 0 || !EndsWith(n, ".dll")) continue;
         std::string prod = FileProductName(e.path()), ver = FileVersionString(e.path());
         li.chained.push_back((prod.empty() ? U(e.path().filename()) : prod) + (ver.empty() ? "" : " " + ver));
+        if (IContains(prod, "Dirt Town Mod Loader") && li.chainedMlVersion.empty()) li.chainedMlVersion = ver;
     }
     li.frameEvents = log.frameEvents;
     li.fileOverrides = log.fileOverrides;
@@ -839,6 +848,18 @@ static std::string DeniedHint(unsigned long winErr, const fs::path& mods) {
            "account Modify.";
 }
 
+// <game>\foreman_chain_<its product name>.dll: another loader Foreman starts alongside itself
+static fs::path ChainPathFor(const fs::path& game, const std::string& prod) {
+    std::string name;
+    for (char c : Lower(prod.empty() ? std::string("loader") : prod)) {
+        if (isalnum((unsigned char)c)) name += c;
+        else if (!name.empty() && name.back() != '-') name += '-';
+    }
+    while (!name.empty() && name.back() == '-') name.pop_back();
+    if (name.size() > 40) name.resize(40);
+    return game / P("foreman_chain_" + (name.empty() ? std::string("loader") : name) + ".dll");
+}
+
 InstallResult ModLibrary::InstallStaged(const fs::path& staged, const std::string& suggestedName, const NexusLink& link, bool gameRunning) {
     InstallResult r;
     ArchivePlan plan = PlanArchive(staged, suggestedName.empty() ? "mod" : suggestedName);
@@ -854,9 +875,38 @@ InstallResult ModLibrary::InstallStaged(const fs::path& staged, const std::strin
 
     bool foreman = IContains(FileProductName(game_ / L"version.dll"), "Foreman");
     if (plan.hasLoader && foreman) {
-        r.messages.push_back("This download carries the Dirt Town Mod Loader: Foreman runs mods made for it, so Foreman stays.");
+        // the Dirt Town Mod Loader runs alongside Foreman (foreman_chain_<name>.dll): mods made for its newer versions
+        // (Luau libraries, site edits, its settings) get the real thing, and Foreman keeps its manager and spawner
+        fs::path dll = plan.loaderRoot / L"version.dll";
+        std::string prod = FileProductName(dll), newV = FileVersionString(dll);
+        fs::path chain = ChainPathFor(game_, prod);
+        std::string err;
+        bool queuedIt = false;
+        if (!gameRunning && CopyFileW(dll.c_str(), chain.c_str(), FALSE)) {
+        } else {
+            fs::path stage = DataDir() / L"staged" / P("chain-" + std::to_string(NowUnix()) + ".dll");
+            std::error_code ec2;
+            fs::create_directories(stage.parent_path(), ec2);
+            if (!CopyFileW(dll.c_str(), stage.c_str(), FALSE)) { r.error = Fmt("Could not stage the loader (Windows error %lu).", GetLastError()); return r; }
+            queue({"replace", rel(stage), rel(chain), "the Dirt Town Mod Loader alongside Foreman"});
+            queuedIt = true;
+            r.pending = true;
+        }
+        for (auto& e : fs::directory_iterator(plan.loaderRoot, ec)) {
+            std::string n = Lower(U(e.path().filename()));
+            if (e.is_regular_file(ec) && (EndsWith(n, ".txt") || EndsWith(n, ".md")) && n.find("readme") != std::string::npos)
+                CopyFileW(e.path().c_str(), (game_ / e.path().filename()).c_str(), FALSE);
+        }
+        fs::create_directories(mods / L"mod_loader", ec);
+        r.loaderUpdated = true;
+        r.needsRestart = true;
+        r.folders.push_back(kLoaderFolder);
+        r.messages.push_back((prod.empty() ? std::string("The mod loader") : prod) + " " + newV + " runs alongside Foreman from the next game start" +
+                             (queuedIt ? " (it goes in when the game closes)" : "") + ": mods made for it get its Luau, site edits and settings.");
+        if (link.modId) { std::lock_guard<std::mutex> lk(mu_); links_[kLoaderFolder] = link; }
+        Log("%s %s set up alongside Foreman as %s%s", prod.c_str(), newV.c_str(), U(chain.filename()).c_str(), queuedIt ? " (queued)" : "");
         plan.hasLoader = false;
-        if (plan.mods.empty()) { r.ok = true; r.folders.push_back("foreman"); Scan(); return r; }
+        if (plan.mods.empty()) { saveLinks(); r.ok = true; Scan(); return r; }
     }
     if (plan.hasLoader) {
         // the Dirt Town Mod Loader: version.dll next to dirttown.exe, its notes in mods\mod_loader
@@ -968,14 +1018,8 @@ bool ModLibrary::RepairLoader(bool gameRunning, std::string* msg) {
     if (gameRunning) { if (msg) *msg = "Close the game first: the loader starts with it."; return false; }
     if (fs::is_regular_file(dst, ec) && !IContains(FileProductName(dst), "Foreman")) {
         // the other loader keeps running alongside Foreman (foreman_chain_<its name>.dll next to dirttown.exe)
-        std::string prod = FileProductName(dst), name;
-        for (char c : Lower(prod.empty() ? std::string("loader") : prod)) {
-            if (isalnum((unsigned char)c)) name += c;
-            else if (!name.empty() && name.back() != '-') name += '-';
-        }
-        while (!name.empty() && name.back() == '-') name.pop_back();
-        if (name.size() > 40) name.resize(40);
-        fs::path chain = game_ / P("foreman_chain_" + (name.empty() ? std::string("loader") : name) + ".dll");
+        std::string prod = FileProductName(dst);
+        fs::path chain = ChainPathFor(game_, prod);
         MoveFileExW(dst.c_str(), chain.c_str(), MOVEFILE_REPLACE_EXISTING | MOVEFILE_COPY_ALLOWED);
         Log("kept %s running alongside Foreman (%s)", prod.c_str(), U(chain.filename()).c_str());
     }

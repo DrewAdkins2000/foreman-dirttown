@@ -97,6 +97,7 @@ struct LoaderInfo {
     bool frameEvents = false;     // Foreman: the game's UI hooked at the last start
     bool fileOverrides = false;   // the game's file reader hooked at the last start
     std::vector<std::string> chained;   // other loaders running alongside Foreman ("Dirt Town Mod Loader 2.4.0")
+    std::string chainedMlVersion;       // the Dirt Town Mod Loader running alongside Foreman ("4.0.1"), if it is
     std::string version;          // "2.3.1"
     std::string pendingVersion;   // mods\mod_loader\loader\version.dll when newer (applied at next start)
     std::string gameVersion, gameBuild, steamBranch;   // from the log: "0.2.0", "48a77946f76f", "staging"

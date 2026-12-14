@@ -531,9 +531,12 @@ void DrawToasts(ImVec2 winPos, ImVec2 winSize) {
 void InstallButtonFor(int modId, const std::map<int, InstalledInfo>& inst, const std::vector<Job>& jobs, float width, bool small) {
     Manager& M = Manager::Get();
     const Job* j = ActiveJobFor(jobs, modId);
-    if (modId == kLoaderNexusId) {
-        Btn("BUILT IN", Normal, ImVec2(width, 0), false);
-        Tooltip("Foreman's own loader runs every mod made for the Dirt Town Mod Loader.");
+    if (modId == kLoaderNexusId && !j && M.Library().Loader().chainedMlVersion.empty() && !inst.count(modId)) {
+        // not running alongside Foreman yet: only needed for mods made for its version 2.4 or newer
+        if (Btn(small ? "ADD" : "RUN ALONGSIDE", Normal, ImVec2(width, 0))) M.Install(modId, 0);
+        Tooltip("Foreman's own loader runs mods made for the Dirt Town Mod Loader up to 2.3. Mods made for 2.4 and newer (Luau "
+                "libraries, site edits) need the real one: Foreman installs it to run alongside itself and keeps its manager "
+                "and F10 spawner. Foreman does this by itself when you install such a mod.");
         return;
     }
     ImGui::PushID(modId);
@@ -616,7 +619,10 @@ void DrawModCard(const nexus::ModSummary& m, const std::map<int, InstalledInfo>&
         if (it->second.update) Chip("UPDATE", kRed, true);
         else if (it->second.guess) { Chip("INSTALLED?", kAmber); Tooltip("A mod in your mods folder (" + it->second.folder + ") looks like this one. Link it on the Installed tab to get its updates."); }
         else Chip("INSTALLED", kGreen);
-    } else if (m.modId == kLoaderNexusId) Chip("FOREMAN DOES THIS", kGreen);
+    } else if (m.modId == kLoaderNexusId) {
+        if (!Manager::Get().Library().Loader().chainedMlVersion.empty()) Chip("ALONGSIDE FOREMAN", kGreen);
+        else Chip("FOREMAN DOES THIS", kGreen);
+    }
     else ImGui::Dummy(ImVec2(1, 18 * k));
     ImGui::SetCursorScreenPos(ImVec2(rx, p.y + h - 32 * k));
     InstallButtonFor(m.modId, inst, jobs, 112 * k, true);
@@ -696,7 +702,11 @@ void DrawModDetail(int modId, const std::map<int, InstalledInfo>& inst, const st
         Colored(ok ? kGreen : kRed, ok ? "OK" : "MISSING");
         ImGui::SameLine(60 * k);
         ImGui::TextUnformatted(r.second.c_str());
-        if (r.first == kLoaderNexusId) { ImGui::SameLine(); Colored(kMuted, "(Foreman, built into the manager, runs it)"); }
+        if (r.first == kLoaderNexusId) {
+            ImGui::SameLine();
+            Colored(kMuted, M.Library().Loader().chainedMlVersion.empty() ? "(Foreman runs it; mods made for its 2.4 or newer bring it in alongside Foreman)"
+                                                                          : "(it runs alongside Foreman)");
+        }
         if (!ok) { ImGui::SameLine(); if (Btn("INSTALL", Primary)) M.Install(r.first, 0); }
         ImGui::PopID();
     }
@@ -1656,6 +1666,37 @@ void DrawLoader() {
         std::string list;
         for (auto& c : li.chained) list += (list.empty() ? "" : ", ") + c;
         row("Running alongside", list, kInk);
+    }
+    if (li.isForeman && li.chainedMlVersion.empty()) {
+        // mods made for the Dirt Town Mod Loader 2.4 or newer need it alongside Foreman
+        std::string newer;
+        for (auto& m : M.Library().Mods())
+            if (!m.loaderVersion.empty() && CompareVersions(m.loaderVersion, "2.4") >= 0) newer += (newer.empty() ? "" : ", ") + m.displayName();
+        if (!newer.empty()) {
+            ImGui::Dummy(ImVec2(1, 4 * k));
+            ColoredWrapped(kAmber, "Made for Dirt Town Mod Loader 2.4 or newer: " + newer + ". They need that loader's Luau libraries and "
+                                   "site edits: add it to run alongside Foreman (Foreman keeps its manager and F10 spawner).");
+            if (Btn("ADD THE DIRT TOWN MOD LOADER", Primary)) M.Install(kLoaderNexusId, 0);
+            ImGui::Dummy(ImVec2(1, 4 * k));
+        }
+    }
+    if (!li.chainedMlVersion.empty()) {
+        // its own settings: extended Luau is off on a new install, and some mods need it
+        fs::path ini = M.Library().GameDir() / L"mod_configs" / L"mod_loader.ini";
+        std::string t;
+        if (ReadFileText(ini, t)) {
+            bool ext = t.find("extended luau = true") != std::string::npos;
+            row("Extended Luau", ext ? "on" : "off", ext ? kAmber : kInk);
+            ImGui::SameLine();
+            if (Btn(ext ? "TURN OFF##extluau" : "TURN ON##extluau", ext ? Normal : Normal)) {
+                std::string from = ext ? "extended luau = true" : "extended luau = false", to = ext ? "extended luau = false" : "extended luau = true";
+                size_t at = t.find(from);
+                if (at != std::string::npos) { t.replace(at, from.size(), to); WriteFileAtomic(ini, t); }
+                M.Notify(1, std::string("Extended Luau is ") + (ext ? "off" : "on") + ": restart the game for it to take effect.");
+            }
+            Tooltip("The Dirt Town Mod Loader's extra world and terrain calls for scripts. Some mods (CZ 580 Asphalt, for one) need "
+                    "it. It applies to every script, also those from a multiplayer host: turn it off before joining a session you do not trust.");
+        }
     }
     if (!li.gameBuild.empty()) row("Game", li.gameVersion + " build " + li.gameBuild + (li.steamBranch.empty() ? "" : ", Steam branch " + li.steamBranch), kInk);
     if (li.logTime) row("Last game start", FormatAgo(li.logTime), kInk);
