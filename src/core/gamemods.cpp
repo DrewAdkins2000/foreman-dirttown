@@ -9,6 +9,7 @@
 //   - logs each mod in %APPDATA%\Dirt Town\dirttown.log: "mod: loaded '<id>' <version> from <path>",
 //     "mod: refused <what>: <why>", "mod: '<id>' switched off", "workshop mod <item> refused: <why>".
 // The public build (0.2.0 5c25db8fe242) has none of this: ReadGameFeatures says so and the rest stays off.
+#include "i18n.h"
 #include "modlib.h"
 #include "util.h"
 
@@ -353,7 +354,7 @@ bool ModLibrary::SetGameModOn(const std::string& id, bool on, bool gameRunning, 
     if (!f.modOff) { if (msg) *msg = "This Dirt Town version has no On/Off switch for its mods."; return false; }
     if (profile.empty()) { if (msg) *msg = "Dirt Town's player folder was not found. Start the game once."; return false; }
     std::string err;
-    if (!WriteModOff(profile, id, on, &err)) { if (msg) *msg = "Could not switch it: " + err; return false; }
+    if (!WriteModOff(profile, id, on, &err)) { if (msg) *msg = Fmt(TR("Could not switch it: %s"), err.c_str()); return false; }
     GameMod m;
     std::string name = FindGameMod(id, m) ? m.displayName() : id;
     if (gameRunning) {
@@ -363,8 +364,8 @@ bool ModLibrary::SetGameModOn(const std::string& id, bool on, bool gameRunning, 
             pending_.erase(std::remove_if(pending_.begin(), pending_.end(), [&](const PendingOp& o) { return o.op == "game_mod" && o.from == id; }), pending_.end());
         }
         queue({"game_mod", id, on ? "on" : "off", U(profile)});
-        if (msg) *msg = name + (on ? " is on" : " is off") + " from the next game start (or use the game's Mods page to change it now).";
-    } else if (msg) *msg = name + (on ? " is on." : " is off.");
+        if (msg) *msg = Fmt(TR(on ? "%s is on from the next game start (or use the game's Mods page to change it now)." : "%s is off from the next game start (or use the game's Mods page to change it now)."), name.c_str());
+    } else if (msg) *msg = Fmt(TR(on ? "%s is on." : "%s is off."), name.c_str());
     Scan();
     return true;
 }

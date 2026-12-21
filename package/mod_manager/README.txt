@@ -12,7 +12,13 @@ IN THE GAME
     share files, link it to its Nexus page, uninstall it (to the Recycle Bin). Profiles remember sets of mods.
   * Downloads: progress, cancel, retry.
   * Mod Loader: Foreman's loader, its notices and foreman.log.
-  * Settings: updates, requirements, the game folder, privacy.
+  * Settings: language, updates, requirements, the game folder, privacy.
+
+LANGUAGE
+  Foreman speaks English, German, French, Spanish, Portuguese (Brazil), Polish and Russian. It follows the
+  Windows display language unless you pick one in Settings > General > Language. If the game's font has no
+  letters for a language, Foreman stays in English. Translations are the files in mods\mod_manager\lang
+  (<code>.json); a new file there shows up in the list.
 
   New mods and updates load at the next game start. A mod whose code is running cannot be replaced while it runs:
   Foreman puts it in place at the next start, before any mod loads. QUIT GAME closes the game; start it again
@@ -49,6 +55,7 @@ PRIVACY
 
 FILES
   mods\mod_manager\        this mod (dt_modmanager.dll)
+  mods\mod_manager\lang\   translations of the manager, one file per language
   mods\.manager\           the manager's records: Nexus links, profiles, backups, changes waiting for the next
                            start, settings, downloads, the picture cache, manager.log
 

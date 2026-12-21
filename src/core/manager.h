@@ -40,6 +40,7 @@ struct Settings {
     bool updateForeman = true;          // download Foreman's own updates from finepointinteractive.com and install them
     std::string knownGameBuild;         // the game build the player last confirmed (the update guard compares with it)
     bool guardEnabled = true;           // after a game update, show how the mods do on the new build
+    std::string language = "auto";      // "auto" (Windows' display language) or a language file's code ("de", "pt-BR")
 };
 
 // A share code: someone's mod setup, as the Finepoint site keeps it (Nexus ids, files, versions; settings if shared)

@@ -44,6 +44,12 @@ Visual Studio 2022 (C++ workload). Run `build.bat`. Outputs:
 
 Ctrl+M (setting `open mod manager` in `mod_configs\mod_manager.ini`) on the main menu or in a site.
 
+## Languages
+
+The manager's text goes through `src\core\i18n` (`TR("English")`, `TRN(one, other, n)`); the English text is the key. Translations are `package\mod_manager\lang\<code>.json` (installed to `mods\mod_manager\lang`): `{"language", "english", "sample", "strings": {english: translation, or a list of plural forms}}`. The setting `language` is `auto` (the Windows display language) or a code. If the game's font has none of a language's `sample` letters, the manager stays in English.
+
+`python tools\i18n_strings.py check` lists, per language, the texts that are missing or whose `%s`/`%d` placeholders differ; `list`/`numbered` print every text, and `build <code> <sheet.tsv>` writes a language file from a sheet.
+
 ## Downloads from Nexus Mods
 
 * No key: Install opens the mod's Nexus page; "Manual download" there, and the manager installs the file the browser saves to Downloads.

@@ -6,6 +6,7 @@
 #ifndef NOMINMAX
 #define NOMINMAX
 #endif
+#include "i18n.h"
 #include <windows.h>
 #include <bcrypt.h>
 #include <dpapi.h>
@@ -108,11 +109,11 @@ std::string FormatAgo(int64_t t) {
     if (t <= 0) return "-";
     int64_t d = NowUnix() - t;
     if (d < 0) d = 0;
-    if (d < 60) return "just now";
-    if (d < 3600) return Fmt("%lld min ago", (long long)(d / 60));
-    if (d < 86400) return Fmt("%lld h ago", (long long)(d / 3600));
-    if (d < 86400 * 2) return "yesterday";
-    if (d < 86400 * 30) return Fmt("%lld days ago", (long long)(d / 86400));
+    if (d < 60) return TR("just now");
+    if (d < 3600) return Fmt(TR("%lld min ago"), (long long)(d / 60));
+    if (d < 86400) return Fmt(TR("%lld h ago"), (long long)(d / 3600));
+    if (d < 86400 * 2) return TR("yesterday");
+    if (d < 86400 * 30) return Fmt(TRN("%lld day ago", "%lld days ago", d / 86400), (long long)(d / 86400));
     return FormatDate(t);
 }
 std::string FormatDate(int64_t t) {

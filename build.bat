@@ -23,7 +23,7 @@ set LIBS=user32.lib gdi32.lib advapi32.lib shell32.lib ole32.lib oleaut32.lib uu
 for %%d in (build\obj\core build\obj\imgui_game build\obj\ui_game build\obj\mod build\out) do if not exist %%d mkdir %%d
 
 echo == core
-cl %CXXFLAGS% /c /Fobuild\obj\core\ /Fdbuild\obj\core\ src\core\util.cpp src\core\json.cpp src\core\http.cpp src\core\nexus.cpp src\core\platform.cpp src\core\modlib.cpp src\core\manager.cpp src\core\packs.cpp src\core\gamemods.cpp src\core\bbcode.cpp || goto :fail
+cl %CXXFLAGS% /c /Fobuild\obj\core\ /Fdbuild\obj\core\ src\core\util.cpp src\core\json.cpp src\core\http.cpp src\core\nexus.cpp src\core\platform.cpp src\core\modlib.cpp src\core\manager.cpp src\core\packs.cpp src\core\gamemods.cpp src\core\bbcode.cpp src\core\i18n.cpp || goto :fail
 
 echo == Dear ImGui (the game's build settings)
 if not exist build\obj\imgui_game\imgui.obj (
@@ -41,7 +41,7 @@ echo == Foreman (version.dll)
 if not exist build\obj\loader mkdir build\obj\loader
 cl %CXXFLAGS% %GAMECFG% /Isrc\loader /c /Fobuild\obj\loader\ /Fdbuild\obj\loader\ src\loader\loader.cpp src\loader\frame.cpp src\loader\api.cpp src\loader\spawner.cpp src\loader\mouse.cpp src\loader\compat.cpp || goto :fail
 rc /nologo /fo build\obj\loader\version.res src\loader\version.rc || goto :fail
-link /nologo /DLL /DEBUG /OPT:REF /OPT:ICF /DEF:src\loader\version.def /OUT:build\out\version.dll /PDB:build\out\foreman.pdb build\obj\loader\*.obj build\obj\loader\version.res build\obj\core\util.obj build\obj\core\json.obj build\obj\core\modlib.obj build\obj\core\gamemods.obj build\obj\imgui_game\*.obj %LIBS% || goto :fail
+link /nologo /DLL /DEBUG /OPT:REF /OPT:ICF /DEF:src\loader\version.def /OUT:build\out\version.dll /PDB:build\out\foreman.pdb build\obj\loader\*.obj build\obj\loader\version.res build\obj\core\util.obj build\obj\core\json.obj build\obj\core\modlib.obj build\obj\core\gamemods.obj build\obj\core\i18n.obj build\obj\imgui_game\*.obj %LIBS% || goto :fail
 
 echo == payload (laid out like the game folder)
 if exist build\payload rmdir /s /q build\payload
@@ -55,6 +55,8 @@ copy /y build\out\dt_modmanager.dll build\payload\mods\mod_manager\ >nul || goto
 copy /y package\mod_manager\mod.toml build\payload\mods\mod_manager\ >nul || goto :fail
 copy /y package\mod_manager\README.txt build\payload\mods\mod_manager\ >nul || goto :fail
 copy /y package\mod_manager\finepoint_logo.png build\payload\mods\mod_manager\ >nul || goto :fail
+mkdir build\payload\mods\mod_manager\lang
+copy /y package\mod_manager\lang\*.json build\payload\mods\mod_manager\lang\ >nul || goto :fail
 copy /y "package\Foreman - README.txt" build\payload\ >nul || goto :fail
 
 echo == zip
