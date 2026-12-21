@@ -1,5 +1,6 @@
 #include "manager.h"
 #include "http.h"
+#include "i18n.h"
 #include "json.h"
 #include "util.h"
 
@@ -23,12 +24,18 @@ Manager& Manager::Get() {
 }
 
 // ================================================================================================ start / stop
-void Manager::Start(Host host, const fs::path& gameDirHint) {
+void Manager::Start(const fs::path& gameDir) {
     if (started_) return;
     started_ = true;
     startedAt_ = NowUnix();
-    host_ = host;
     nexus::SetApplication("DirtTownModManager", kVersion);
+    // Foreman 2.x kept its settings in %LOCALAPPDATA%\DirtTownModManager; they come along into the game folder once
+    {
+        std::error_code ec;
+        fs::path now = AppDataDir() / L"settings.json", old = OldAppDataDir() / L"settings.json";
+        if (!fs::exists(now, ec) && !old.empty() && fs::exists(old, ec) && CopyFileW(old.c_str(), now.c_str(), TRUE))
+            Log("settings brought over from %s", U(old).c_str());
+    }
     loadSettings();
     bool hadKey = false;
     {
@@ -42,46 +49,55 @@ void Manager::Start(Host host, const fs::path& gameDirHint) {
         browse_.query.includeAdult = settings_.showAdult;
     }
     if (hadKey) { saveSettings(); Log("removed the saved Nexus API key (Foreman no longer uses one)"); }
+    i18n::Init(gameDir / L"mods" / L"mod_manager" / L"lang", settings_.language);
     if (settings_.installId.size() != 32) { settings_.installId = RandomId(); saveSettings(); }
-    if (host == Host::Game) RecordEvent("game_started", "");
-    fs::path game = gameDirHint;
-    if (game.empty() && !settings_.gameDirOverride.empty()) game = P(settings_.gameDirOverride);
-    if (game.empty() || !IsGameDir(game)) game = FindGame().dir;
-    if (game.empty() || !lib_.SetGameDir(game)) {
+    RecordEvent("game_started", "");
+    if (!lib_.SetGameDir(gameDir)) {
         std::lock_guard<std::mutex> lk(mu_);
-        gameDirError_ = "Dirt Town was not found. Set its folder in Settings.";
+        gameDirError_ = "Foreman is not in the Dirt Town folder (no dirttown.exe next to it).";
     }
+    // queued changes go in at the game's start, done by Foreman's loader; another loader in its place does not do that
+    if (lib_.Valid() && lib_.HasPending() && !lib_.Loader().isForeman)
+        Notify(2, "Some changes wait for Foreman's loader, which is not the game's loader now: Mod Loader > USE FOREMAN.");
     for (int i = 0; i < kLanes; i++) threads_.emplace_back([this, i] { worker(i); });
-    if (host == Host::Applier) return;
-
-    // the pipe: nxm links from the website's "Mod Manager Download" button and "show" requests
-    primary_ = pipe_.Start([this](const std::string& line) {
-        if (StartsWith(line, "nxm ")) HandleNxm(Trim(line.substr(4)));
-        else if (StartsWith(line, "install ")) InstallLocalFile(P(Trim(line.substr(8))));
-    });
-    gameRunning_ = host == Host::Game || FindGameProcess() != 0;
     Search(browse_.query);
     post(0, [this] { refreshIndex(); computeSuggestions(); checkUpdatesNow(); });
+    post(2, [this] { retireDesktopApp(); });
     ticker_ = std::thread([this] { periodic(); });
-    Log("manager %s started (%s), game folder %s", kVersion, host == Host::Game ? "in game" : "desktop", U(lib_.GameDir()).c_str());
+    Log("manager %s started in the game, game folder %s", kVersion, U(lib_.GameDir()).c_str());
 }
 
 void Manager::Stop() {
     if (!started_) return;
-    // the desktop app closing with a downloaded Foreman update: start the installer, which waits for this window
-    // (and the game) to close and then installs silently
-    if (primary_ && host_ == Host::Desktop && !quitRequested_ && ForemanUpdate().state == "ready") InstallForemanUpdate(false);
     stop_ = true;
     {
         std::lock_guard<std::mutex> lk(mu_);
         for (auto& j : jobs_) j.cancel->store(true);
     }
     qcv_.notify_all();
-    pipe_.Stop();
     for (auto& t : threads_) if (t.joinable()) t.join();
     if (ticker_.joinable()) ticker_.join();
     threads_.clear();
     started_ = false;
+}
+
+// Foreman 2.x's desktop app, installer, nxm:// handler, update task and shortcuts: Foreman runs only in the game now,
+// so they go (the game folder is never touched here). Its old data folder goes once nothing is left.
+void Manager::retireDesktopApp() {
+    if (!DesktopAppLeftovers()) {
+        std::error_code ec;
+        fs::path old = OldAppDataDir();
+        if (!old.empty() && fs::exists(old / L"settings.json", ec) && fs::exists(AppDataDir() / L"settings.json", ec)) {
+            RemoveTree(old);
+            Log("removed Foreman 2.x's data folder %s", U(old).c_str());
+        }
+        return;
+    }
+    std::vector<std::string> log;
+    int left = RetireDesktopApp(&log);
+    if (!log.empty())
+        Notify(left ? 2 : 1, left ? "Foreman now runs only inside the game. The old desktop app is still open: close it, and Foreman removes it at the next game start."
+                                  : "Foreman now runs only inside the game: the old desktop app, its shortcuts and its update task were removed.");
 }
 
 void Manager::post(int lane, std::function<void()> fn) {
@@ -113,39 +129,24 @@ void Manager::periodic() {
     while (!stop_) {
         for (int i = 0; i < 20 && !stop_; i++) std::this_thread::sleep_for(std::chrono::milliseconds(100));
         if (stop_) break;
-        if (host_ == Host::Desktop) {
-            bool run = FindGameProcess() != 0;
-            if (run != gameRunning_.load()) {
-                gameRunning_ = run;
-                bump();
-                if (!run) lib_.ReloadPending();   // the game's Foreman may have queued changes
-                if (!run && lib_.HasPending()) {
-                    // the game closed: finish what waited for it
-                    std::vector<std::string> log;
-                    int left = lib_.ApplyPending(&log);
-                    Notify(left ? 2 : 1, left ? "Some changes still could not be applied." : "Applied the changes that waited for the game to close.");
-                }
-            }
-        }
         watchDownloads();
-        if (primary_ && NowUnix() - lastCheckIn_ >= 60) { lastCheckIn_ = NowUnix(); post(2, [this] { checkIn(); }); }
+        if (NowUnix() - lastCheckIn_ >= 60) { lastCheckIn_ = NowUnix(); post(2, [this] { checkIn(); }); }
         // the update guard: 20 s after start, then every 5 minutes (a Steam update can land while Foreman runs)
-        if (primary_ && host_ != Host::Applier &&
-            (lastGuardCheck_ == 0 ? NowUnix() - startedAt_ >= 20 : NowUnix() - lastGuardCheck_ >= 300)) {
+        if ((lastGuardCheck_ == 0 ? NowUnix() - startedAt_ >= 20 : NowUnix() - lastGuardCheck_ >= 300)) {
             lastGuardCheck_ = NowUnix();
             post(0, [this] { checkGuard(); });
         }
         // Foreman's own update: 10 seconds after start, then every 6 hours
-        if (primary_ && host_ != Host::Applier && GetSettings().updateForeman &&
+        if (GetSettings().updateForeman &&
             (lastSelfCheck_ == 0 ? NowUnix() - startedAt_ >= 10 : NowUnix() - lastSelfCheck_ >= 6 * 3600)) {
             lastSelfCheck_ = NowUnix();
             post(2, [this] { checkForemanUpdate(); });
         }
-        // the mods folder changes under us (the player, the game, the other app): rescan now and then
+        // the mods folder changes under us (the player, the game): rescan now and then
         int64_t now = NowUnix();
         if (now - lastScan >= 5) { lastScan = now; post(0, [this] { lib_.Scan(); }); }
         Settings s = GetSettings();
-        if (primary_ && s.autoUpdate != AutoUpdate::Off && now - lastCheck_.load() >= (int64_t)std::max(10, s.checkIntervalMin) * 60 && !checking_) {
+        if (s.autoUpdate != AutoUpdate::Off && now - lastCheck_.load() >= (int64_t)std::max(10, s.checkIntervalMin) * 60 && !checking_) {
             post(0, [this] { refreshIndex(); checkUpdatesNow(); });
             lastCheck_ = now;   // not again until this one is done
         }
@@ -165,17 +166,16 @@ void Manager::loadSettings() {
         s.confirmUninstall = j["confirmUninstall"].boolean(true);
         s.notifyInGame = j["notifyInGame"].boolean(true);
         s.autoRequirements = j["autoRequirements"].boolean(true);
-        s.gameDirOverride = j["gameDir"].str();
         s.ssoAppSlug = j["ssoAppSlug"].str();
         s.browseSort = j["browseSort"].i32(0);
         s.compactList = j["compactList"].boolean(false);
-        s.uiScale = (float)std::clamp(j["uiScale"].num(1.0), 0.6, 2.0);
         s.shareUsage = j["shareUsage"].boolean(true);
         s.installId = j["installId"].str();
         s.updateForeman = j["updateForeman"].boolean(true);
-        s.foremanUpdateLaunched = j["foremanUpdateLaunched"].str();
         s.knownGameBuild = j["knownGameBuild"].str();
         s.guardEnabled = j["guardEnabled"].boolean(true);
+        s.language = j["language"].str();
+        if (s.language.empty()) s.language = "auto";
         for (auto& x : j["dismissedMessages"].items()) s.dismissedMessages.push_back(x.i32());
         for (auto& x : j["shownMessages"].items()) s.shownMessages.push_back(x.i32());
     }
@@ -192,17 +192,15 @@ void Manager::saveSettings() {
     j.set("confirmUninstall", s.confirmUninstall);
     j.set("notifyInGame", s.notifyInGame);
     j.set("autoRequirements", s.autoRequirements);
-    j.set("gameDir", s.gameDirOverride);
     j.set("ssoAppSlug", s.ssoAppSlug);
     j.set("browseSort", s.browseSort);
     j.set("compactList", s.compactList);
-    j.set("uiScale", (double)s.uiScale);
     j.set("shareUsage", s.shareUsage);
     j.set("installId", s.installId);
     j.set("updateForeman", s.updateForeman);
-    j.set("foremanUpdateLaunched", s.foremanUpdateLaunched);
     j.set("knownGameBuild", s.knownGameBuild);
     j.set("guardEnabled", s.guardEnabled);
+    j.set("language", s.language);
     Json dm = Json::array(), sm = Json::array();
     for (int id : s.dismissedMessages) dm.push(id);
     for (int id : s.shownMessages) sm.push(id);
@@ -212,21 +210,15 @@ void Manager::saveSettings() {
 }
 Settings Manager::GetSettings() const { std::lock_guard<std::mutex> lk(mu_); return settings_; }
 void Manager::UpdateSettings(const std::function<void(Settings&)>& fn) {
-    std::string oldDir;
+    std::string oldLang, newLang;
     {
         std::lock_guard<std::mutex> lk(mu_);
-        oldDir = settings_.gameDirOverride;
+        oldLang = settings_.language;
         fn(settings_);
+        newLang = settings_.language;
     }
     saveSettings();
-    Settings s = GetSettings();
-    if (s.gameDirOverride != oldDir && !s.gameDirOverride.empty()) {
-        post(0, [this, s] {
-            bool ok = lib_.SetGameDir(P(s.gameDirOverride));
-            std::lock_guard<std::mutex> lk(mu_);
-            gameDirError_ = ok ? "" : "That folder has no dirttown.exe.";
-        });
-    }
+    if (newLang != oldLang) i18n::SetLanguage(newLang);
     bump();
 }
 
@@ -234,7 +226,6 @@ void Manager::UpdateSettings(const std::function<void(Settings&)>& fn) {
 nexus::Account Manager::GetAccount() const { std::lock_guard<std::mutex> lk(mu_); return account_; }
 std::string Manager::ApiKey() const { std::lock_guard<std::mutex> lk(mu_); return apiKey_; }
 bool Manager::HasApiKey() const { std::lock_guard<std::mutex> lk(mu_); return !apiKey_.empty(); }
-bool Manager::GameRunning() const { return gameRunning_.load(); }
 std::string Manager::GameDirError() const { std::lock_guard<std::mutex> lk(mu_); return gameDirError_; }
 
 void Manager::validateKey() {
@@ -262,8 +253,8 @@ void Manager::SetApiKey(const std::string& keyIn) {
     post(0, [this] {
         validateKey();
         nexus::Account a = GetAccount();
-        Notify(a.valid ? 1 : 3, a.valid ? "Signed in to Nexus Mods as " + a.name + (a.premium ? " (Premium: one-click installs)" : "")
-                                        : "Nexus Mods did not accept the API key: " + a.error);
+        Notify(a.valid ? 1 : 3, a.valid ? Fmt(TR("Signed in to Nexus Mods as %s"), a.name.c_str()) + (a.premium ? TR(" (Premium: one-click installs)") : "")
+                                        : Fmt(TR("Nexus Mods did not accept the API key: %s"), a.error.c_str()));
         if (a.valid) checkUpdatesNow();
     });
 }
@@ -283,7 +274,7 @@ void Manager::SignInWithNexus() {
     post(0, [this, slug] {
         std::string err;
         std::string key = nexus::SignIn(slug, 300, &err);
-        if (key.empty()) { Notify(3, "Nexus sign-in failed: " + err); return; }
+        if (key.empty()) { Notify(3, Fmt(TR("Nexus sign-in failed: %s"), err.c_str())); return; }
         SetApiKey(key);
     });
 }
@@ -540,7 +531,7 @@ void Manager::checkUpdatesNow() {
             available++;
             names.push_back(m.displayName() + " " + newestVersion);
             lib_.SetUpdateState(m.folder, UpdateState::Available, newestVersion, best->fileId, "");
-            bool canAuto = primary_ && s.autoUpdate == AutoUpdate::Install && l.autoUpdate && GetAccount().premium;
+            bool canAuto = s.autoUpdate == AutoUpdate::Install && l.autoUpdate && GetAccount().premium;
             if (canAuto) {
                 bool already = false;
                 {
@@ -555,12 +546,12 @@ void Manager::checkUpdatesNow() {
     }
     // the answer, also when there is nothing new
     std::string result;
-    if (!checked) result = unlinked ? Fmt("None of your %d mod(s) came from Nexus, so there is nothing to check.", unlinked) : "You have no mods to check yet.";
-    else if (available) result = Fmt("%d update(s) available.", available);
-    else if (failed == checked) result = "Could not reach Nexus to check your mods. Try again in a minute.";
-    else if (failed) result = Fmt("No updates found, but %d mod(s) could not be checked.", failed);
-    else result = checked == 1 ? "Your mod is up to date." : Fmt("All %d mods are up to date.", checked);
-    if (checked && unlinked) result += Fmt(" (%d not from Nexus, not checked.)", unlinked);
+    if (!checked) result = unlinked ? Fmt(TRN("Your %d mod did not come from Nexus, so there is nothing to check.", "None of your %d mods came from Nexus, so there is nothing to check.", unlinked), unlinked) : std::string(TR("You have no mods to check yet."));
+    else if (available) result = Fmt(TRN("%d update available.", "%d updates available.", available), available);
+    else if (failed == checked) result = TR("Could not reach Nexus to check your mods. Try again in a minute.");
+    else if (failed) result = Fmt(TRN("No updates found, but %d mod could not be checked.", "No updates found, but %d mods could not be checked.", failed), failed);
+    else result = checked == 1 ? std::string(TR("Your mod is up to date.")) : Fmt(TRN("All %d mods are up to date.", "All %d mods are up to date.", checked), checked);
+    if (checked && unlinked) result += Fmt(TRN(" (%d not from Nexus, not checked.)", " (%d not from Nexus, not checked.)", unlinked), unlinked);
     { std::lock_guard<std::mutex> lk(mu_); lastCheckResult_ = result; }
     checking_ = false;
     lastCheck_ = NowUnix();
@@ -568,9 +559,9 @@ void Manager::checkUpdatesNow() {
     if (available) {
         std::string list;
         for (size_t i = 0; i < names.size() && i < 4; i++) list += (i ? ", " : "") + names[i];
-        if (names.size() > 4) list += Fmt(" and %zu more", names.size() - 4);
-        if (autoQueued) Notify(1, Fmt("Updating %d mod(s): %s", autoQueued, list.c_str()));
-        else Notify(2, Fmt("%d mod update(s) available: %s", available, list.c_str()));
+        if (names.size() > 4) list += Fmt(TR(" and %d more"), (int)(names.size() - 4));
+        if (autoQueued) Notify(1, Fmt(TRN("Updating %d mod: %s", "Updating %d mods: %s", autoQueued), autoQueued, list.c_str()));
+        else Notify(2, Fmt(TRN("%d mod update available: %s", "%d mod updates available: %s", available), available, list.c_str()));
     }
     Log("update check: %d update(s) available, %d started automatically", available, autoQueued);
     bump();
@@ -632,7 +623,7 @@ void Manager::needsNewerLoader(const std::vector<std::string>& folders, const st
         ModEntry m;
         if (!lib_.Find(f, m) || m.loaderVersion.empty() || CompareVersions(m.loaderVersion, "2.4") < 0) continue;
         Log("%s is made for Dirt Town Mod Loader %s: installing that loader alongside Foreman", modName.c_str(), m.loaderVersion.c_str());
-        Notify(0, modName + " is made for Dirt Town Mod Loader " + m.loaderVersion + ": installing it to run alongside Foreman.");
+        Notify(0, Fmt(TR("%s is made for Dirt Town Mod Loader %s: installing it to run alongside Foreman."), modName.c_str(), m.loaderVersion.c_str()));
         Install(kLoaderNexusId, 0, false, true, modName);
         return;
     }
@@ -645,7 +636,7 @@ void Manager::installRequirements(int modId, const std::string& modName) {
         for (auto& m : lib_.Mods()) if ((m.linked && m.nexus.modId == r.first) || (!m.linked && m.suggestedNexusId == r.first)) have = true;
         if (have) continue;
         Log("%s needs %s (%d): installing it", modName.c_str(), r.second.c_str(), r.first);
-        Notify(0, modName + " needs " + r.second + ": installing it too.");
+        Notify(0, Fmt(TR("%s needs %s: installing it too."), modName.c_str(), r.second.c_str()));
         Install(r.first, 0, false, true, modName);
     }
 }
@@ -692,45 +683,6 @@ int Manager::InstallLocalFile(const fs::path& archive) {
     return id;
 }
 
-void Manager::HandleNxm(const std::string& url) {
-    nexus::NxmLink l = nexus::ParseNxm(url);
-    if (!l.valid) { Notify(3, "That download link is not a Nexus Mods link."); return; }
-    if (Lower(l.domain) != kGameDomain) { Notify(3, "That download is for another game (" + l.domain + "), not Dirt Town."); return; }
-    Log("nxm link: mod %d file %d (opening its manual download)", l.modId, l.fileId);
-    int waiting = 0;
-    {
-        std::lock_guard<std::mutex> lk(mu_);
-        for (auto& j : jobs_) {
-            if (j.modId == l.modId && (j.state == JobState::WaitingForBrowser || j.state == JobState::Failed) && (j.fileId == l.fileId || j.fileId == 0)) {
-                waiting = j.id;
-                j.fileId = l.fileId;
-                j.nxmKey = l.key;
-                j.nxmExpires = l.expires;
-                j.state = JobState::Queued;
-                j.error.clear();
-                break;
-            }
-        }
-        if (!waiting) {
-            Job j;
-            j.id = nextJobId_++;
-            j.modId = l.modId;
-            j.fileId = l.fileId;
-            j.nxmKey = l.key;
-            j.nxmExpires = l.expires;
-            j.isLoader = l.modId == kLoaderNexusId;
-            j.startedAt = NowUnix();
-            for (auto& m : index_) if (m.modId == l.modId) { j.modName = m.name; j.thumbnailUrl = m.thumbnailUrl; }
-            if (j.modName.empty()) j.modName = Fmt("Nexus mod %d", l.modId);
-            for (auto& m : lib_.Mods()) if (m.linked && m.nexus.modId == l.modId) j.isUpdate = true;
-            jobs_.push_back(j);
-            waiting = j.id;
-        }
-    }
-    bump();
-    post(1, [this, waiting] { runJob(waiting); });
-}
-
 void Manager::CancelJob(int id) {
     setJob(id, [](Job& j) {
         j.cancel->store(true);
@@ -751,7 +703,7 @@ bool Manager::rewaitForBrowser(int id, const fs::path& copy, const std::string& 
     }
     setJob(id, [](Job& x) { x.state = JobState::WaitingForBrowser; x.localArchive.clear(); x.error.clear(); x.rewaits++; x.done = x.total = 0; });
     Log("browser download for %s set aside (%s): waiting for the finished file", j.modName.c_str(), why.c_str());
-    Notify(0, j.modName + ": the download was not finished yet. Foreman installs it as soon as your browser has saved all of it.");
+    Notify(0, j.modName + ": " + TR("the download was not finished yet. Foreman installs it as soon as your browser has saved all of it."));
     return true;
 }
 
@@ -790,7 +742,7 @@ void Manager::OpenDownloadPage(int id) {
 void Manager::finishJob(int id, JobState s, const std::string& err) {
     Job j;
     setJob(id, [&](Job& x) { x.state = s; x.error = err; x.finishedAt = NowUnix(); j = x; });
-    if (s == JobState::Failed) Notify(3, j.modName + ": " + err);
+    if (s == JobState::Failed) Notify(3, j.modName + ": " + TR(err));
 }
 
 bool Manager::chooseFile(int modId, int wantFileId, nexus::ModFile& out, std::string& err, std::string& modName) {
@@ -893,7 +845,7 @@ void Manager::runJob(int id) {
                 // no API key: the website download. The browser saves the file to Downloads; watchDownloads() takes it.
                 setJob(id, [](Job& x) { x.state = JobState::WaitingForBrowser; x.manualDownload = true; x.error.clear(); x.startedAt = NowUnix(); });
                 OpenUrl(nexus::ModPage(j.modId) + Fmt("?tab=files&file_id=%d", j.fileId));
-                Notify(0, j.modName + ": on the Nexus page, click \"Manual download\" (then \"Slow download\"). The manager installs the file as soon as your browser saves it.");
+                Notify(0, j.modName + ": " + TR("on the Nexus page, click \"Manual download\" (then \"Slow download\"). The manager installs the file as soon as your browser saves it."));
                 return;
             }
             std::vector<std::string> urls;
@@ -904,7 +856,7 @@ void Manager::runJob(int id) {
                     // free accounts: the website's "Slow download" button sends the link back to us (nxm://)
                     setJob(id, [](Job& x) { x.state = JobState::WaitingForBrowser; x.error.clear(); });
                     OpenUrl(nexus::FileDownloadPage(j.modId, j.fileId));
-                    Notify(0, j.modName + ": click \"Slow download\" on the Nexus page that opened; the install continues by itself.");
+                    Notify(0, j.modName + ": " + TR("click \"Slow download\" on the Nexus page that opened; the install continues by itself."));
                     return;
                 }
                 finishJob(id, JobState::Failed, err.empty() ? "Nexus Mods gave no download link." : err);
@@ -1005,9 +957,9 @@ void Manager::runJob(int id) {
     if (j.modId && !j.isLoader) installRequirements(j.modId, j.modName);
     if (j.modId && !j.isLoader) needsNewerLoader(r.folders, j.modName);
     RecordEvent(j.isUpdate ? "mod_updated" : "mod_installed", j.modName + (file.version.empty() ? "" : " " + file.version));
-    std::string what = j.isUpdate ? "Updated " : "Installed ";
-    Notify(1, what + j.modName + (file.version.empty() ? "" : " " + file.version) +
-                  (r.needsRestart ? (InGame() ? " - restart the game to load it." : " - it loads at the next game start.") : "."));
+    std::string name = j.modName + (file.version.empty() ? "" : " " + file.version);
+    Notify(1, Fmt(TR(j.isUpdate ? (r.needsRestart ? "Updated %s - restart the game to load it." : "Updated %s.")
+                                : (r.needsRestart ? "Installed %s - restart the game to load it." : "Installed %s.")), name.c_str()));
     if (r.loaderUpdated) post(0, [this] { lib_.Scan(); });
 }
 
@@ -1158,36 +1110,21 @@ void Manager::ApplyProfile(const std::string& name) {
 }
 
 // ================================================================================================ the game
-void Manager::RestartGame() {
-    uint32_t pid = FindGameProcess();
-    if (!pid) {
-        if (lib_.HasPending()) lib_.ApplyPending(nullptr);
-        dtmm::LaunchGame();
-        return;
-    }
-    if (!StartApplier(pid, true)) {
-        Notify(3, "The desktop app is not installed, so the game cannot restart by itself. Quit and start it again.");
-        return;
-    }
-    Notify(0, "Restarting Dirt Town...");
-    AskGameToClose(pid);
+void Manager::QuitGame() {
+    Notify(0, "Closing Dirt Town: start it again from Steam and your changes are in.");
+    dtmm::QuitGame();
 }
 void Manager::RepairLoader() {
     post(0, [this] {
         std::string msg;
-        bool ok = lib_.RepairLoader(FindGameProcess() != 0, &msg);
+        bool ok = lib_.RepairLoader(&msg);
         Notify(ok ? 1 : 3, msg);
         if (ok) checkUpdatesNow();
     });
 }
-void Manager::LaunchGame() {
-    if (lib_.HasPending() && FindGameProcess() == 0) lib_.ApplyPending(nullptr);
-    dtmm::LaunchGame();
-}
 
 // ================================================================================================ Finepoint check-ins
-// Every 60 s the manager that owns the pipe (the game's, or the desktop app's while the game is closed) reports in to
-// finepointinteractive.com: a random install id, versions, the game's state, the mods that are on (when they changed,
+// Every 60 s the manager reports in to finepointinteractive.com: a random install id, versions, the game's state, the mods that are on (when they changed,
 // and hourly), and what happened (mods installed / updated / removed). Nothing identifying. The answer carries the
 // messages Finepoint wrote for players; they show as notes and stay listed in Settings. Off: Settings > Privacy.
 static std::string CheckInUrl(const char* path) {
@@ -1253,16 +1190,17 @@ void Manager::SetShareUsage(bool on) {
 }
 
 // ================================================================================================ Foreman's own update
-// latest.json on finepointinteractive.com: {"version": "1.2.0", "url": "https://finepointinteractive.com/...zip",
+// mod/latest.json on finepointinteractive.com: {"version": "3.0.1", "url": "https://finepointinteractive.com/...zip",
 // "sha256": "...", "notes": "..."}. The zip is taken only from finepointinteractive.com and only with that SHA-256;
-// it is the same download players get from the site (ForemanSetup.exe beside its "Foreman files"). The installer runs
-// with --update: it waits for the game and Foreman's app to close and keeps every choice the player made.
+// it is the same download players get from Nexus and the site: version.dll and mods\ laid out like the game folder.
+// Foreman puts it in place while the game runs (loaded DLLs are moved aside) and the new version takes over at the
+// next game start. (Foreman 2.x reads .../foreman/latest.json, which pointed at its installer.)
 static std::string ForemanUpdateManifestUrl() {
     // FOREMAN_UPDATE_URL: a test manifest (also lets the zip come from a local test server)
     wchar_t buf[1024];
     DWORD n = GetEnvironmentVariableW(L"FOREMAN_UPDATE_URL", buf, 1024);
     if (n && n < 1024) return U(std::wstring(buf, n));
-    return "https://finepointinteractive.com/projects/dirttown/foreman/latest.json";
+    return "https://finepointinteractive.com/projects/dirttown/foreman/mod/latest.json";
 }
 static bool AllowedUpdateUrl(const std::string& url) {
     if (StartsWith(url, "https://finepointinteractive.com/")) return true;
@@ -1274,7 +1212,7 @@ SelfUpdate Manager::ForemanUpdate() const { std::lock_guard<std::mutex> lk(mu_);
 void Manager::CheckForemanUpdate() {
     lastSelfCheck_ = NowUnix();
     manualSelfCheck_ = true;
-    { std::lock_guard<std::mutex> lk(mu_); if (self_.state != "downloading" && self_.state != "waiting") { self_.state = "checking"; self_.error.clear(); } }
+    { std::lock_guard<std::mutex> lk(mu_); if (self_.state != "downloading" && self_.state != "installed") { self_.state = "checking"; self_.error.clear(); } }
     bump();
     post(2, [this] { checkForemanUpdate(); });
 }
@@ -1283,7 +1221,7 @@ void Manager::checkForemanUpdate() {
     auto set = [&](const std::function<void(SelfUpdate&)>& fn) { { std::lock_guard<std::mutex> lk(mu_); fn(self_); } bump(); };
     {
         std::lock_guard<std::mutex> lk(mu_);
-        if (self_.state == "downloading" || self_.state == "waiting") return;
+        if (self_.state == "downloading" || self_.state == "installed") return;
     }
     set([](SelfUpdate& u) { u.state = "checking"; u.error.clear(); });
     HttpResponse r = HttpRequest("GET", ForemanUpdateManifestUrl(), {{"Cache-Control", "no-cache"}}, "", 15000);
@@ -1292,12 +1230,12 @@ void Manager::checkForemanUpdate() {
     if (!m.isObject() || version.empty()) {
         set([&](SelfUpdate& u) { u.state = "failed"; u.error = r.ok() ? "the update information could not be read" : "finepointinteractive.com could not be reached"; u.checkedAt = NowUnix(); });
         Log("self-update: check failed (HTTP %d)", r.status);
-        if (manualSelfCheck_.exchange(false)) Notify(2, std::string("Could not check for a new Foreman: ") + (r.ok() ? "the update information could not be read." : "finepointinteractive.com could not be reached."));
+        if (manualSelfCheck_.exchange(false)) Notify(2, Fmt(TR("Could not check for a new Foreman: %s."), TR(r.ok() ? "the update information could not be read" : "finepointinteractive.com could not be reached")));
         return;
     }
     if (CompareVersions(version, kVersion) <= 0) {
         set([&](SelfUpdate& u) { u.state = "current"; u.version = version; u.checkedAt = NowUnix(); });
-        if (manualSelfCheck_.exchange(false)) Notify(0, std::string("You have the latest Foreman (") + kVersion + ").");
+        if (manualSelfCheck_.exchange(false)) Notify(0, Fmt(TR("You have the latest Foreman (%s)."), kVersion));
         return;
     }
     if (!AllowedUpdateUrl(url) || sha.size() != 64) {
@@ -1306,7 +1244,7 @@ void Manager::checkForemanUpdate() {
         return;
     }
     Log("self-update: Foreman %s is out (this is %s)", version.c_str(), kVersion);
-    if (manualSelfCheck_.exchange(false)) Notify(1, "Foreman " + version + " is out: downloading it now.");
+    if (manualSelfCheck_.exchange(false)) Notify(1, Fmt(TR("Foreman %s is out: downloading it now."), version.c_str()));
     set([&](SelfUpdate& u) { u.state = "downloading"; u.version = version; u.notes = notes; u.checkedAt = NowUnix(); });
     fs::path dir = AppDataDir() / L"update";
     fs::path zip = dir / P("Foreman-" + SanitizeFolderName(version) + ".zip");
@@ -1316,7 +1254,7 @@ void Manager::checkForemanUpdate() {
     std::string err;
     bool have = fs::exists(zip, ec) && Lower(Sha256FileHex(zip)) == sha;
     if (!have && !HttpDownload(url, zip, {}, nullptr, nullptr, &err)) {
-        set([&](SelfUpdate& u) { u.state = "failed"; u.error = "download failed: " + err; });
+        set([&](SelfUpdate& u) { u.state = "failed"; u.error = Fmt(TR("download failed: %s"), err.c_str()); });
         return;
     }
     if (Lower(Sha256FileHex(zip)) != sha) {
@@ -1327,62 +1265,40 @@ void Manager::checkForemanUpdate() {
     }
     RemoveTree(unpacked);
     if (!ExtractArchive(zip, unpacked, &err)) {
-        set([&](SelfUpdate& u) { u.state = "failed"; u.error = "could not unpack the update: " + err; });
+        set([&](SelfUpdate& u) { u.state = "failed"; u.error = Fmt(TR("could not unpack the update: %s"), err.c_str()); });
         return;
     }
-    fs::path setup;
-    for (auto it = fs::recursive_directory_iterator(unpacked, ec); !ec && it != fs::recursive_directory_iterator(); it.increment(ec))
-        if (Lower(U(it->path().filename())) == "foremansetup.exe" && fs::is_directory(it->path().parent_path() / L"Foreman files", ec)) { setup = it->path(); break; }
-    if (setup.empty()) {
-        set([&](SelfUpdate& u) { u.state = "failed"; u.error = "the update has no ForemanSetup.exe"; });
+    // the folder with version.dll and mods\mod_manager (the zip's root, or one folder down)
+    fs::path root;
+    auto isRoot = [](const fs::path& d) { std::error_code e; return fs::is_regular_file(d / L"version.dll", e) && fs::is_directory(d / L"mods" / L"mod_manager", e); };
+    if (isRoot(unpacked)) root = unpacked;
+    for (auto it = fs::recursive_directory_iterator(unpacked, ec); root.empty() && !ec && it != fs::recursive_directory_iterator(); it.increment(ec))
+        if (it.depth() < 3 && it->is_directory(ec) && isRoot(it->path())) root = it->path();
+    if (root.empty() || !IContains(FileProductName(root / L"version.dll"), "Foreman")) {
+        set([&](SelfUpdate& u) { u.state = "failed"; u.error = "the download has no Foreman in it"; });
         return;
     }
-    set([&](SelfUpdate& u) { u.state = "ready"; u.setup = setup; });
-    Log("self-update: Foreman %s downloaded and checked", version.c_str());
-    // in the game: hand it over now, it installs when the game closes. In the desktop app: INSTALL NOW (Settings) installs
-    // at once; otherwise Stop() hands it over when the window closes, and it installs in the background (no click needed).
-    Settings s = GetSettings();
-    if (s.foremanUpdateLaunched == version) { set([](SelfUpdate& u) { u.state = "waiting"; }); return; }
-    if (host_ == Host::Game || GameRunning()) InstallForemanUpdate(false);
-    else Notify(1, "Foreman " + version + " is ready: it installs by itself when you close this window (or INSTALL NOW in Settings > Foreman itself).");
-}
-
-int Manager::BackgroundForemanUpdate() {
-    host_ = Host::Desktop;
-    loadSettings();
-    if (!GetSettings().updateForeman) { Log("background update: off in Settings"); return 0; }
-    checkForemanUpdate();
-    SelfUpdate u = ForemanUpdate();
-    Log("background update: %s%s%s", u.state.c_str(), u.version.empty() ? "" : (" " + u.version).c_str(), u.error.empty() ? "" : (": " + u.error).c_str());
-    if (u.state == "ready") return InstallForemanUpdate(false) ? 0 : 1;
-    return u.state == "failed" ? 1 : 0;
-}
-
-bool Manager::InstallForemanUpdate(bool quitApp) {
-    SelfUpdate u = ForemanUpdate();
-    if (u.setup.empty() || (u.state != "ready" && u.state != "waiting")) return false;
-    std::wstring cmd = L"\"" + u.setup.wstring() + L"\" --update --log \"" + (AppDataDir() / L"update" / L"setup.log").wstring() + L"\"";
-    if (uint32_t game = FindGameProcess()) cmd += L" --wait-pid " + std::to_wstring(game);
-    if (quitApp) cmd += L" --wait-pid " + std::to_wstring(GetCurrentProcessId()) + L" --relaunch";
-    STARTUPINFOW si{sizeof si};
-    PROCESS_INFORMATION pi{};
-    if (!CreateProcessW(u.setup.c_str(), cmd.data(), nullptr, nullptr, FALSE, CREATE_NO_WINDOW | DETACHED_PROCESS, nullptr,
-                        u.setup.parent_path().c_str(), &si, &pi)) {
-        { std::lock_guard<std::mutex> lk(mu_); self_.state = "failed"; self_.error = Fmt("the installer could not start (Windows error %lu)", GetLastError()); }
-        bump();
-        return false;
-    }
-    CloseHandle(pi.hThread);
-    CloseHandle(pi.hProcess);
     {
         std::lock_guard<std::mutex> lk(mu_);
-        self_.state = "waiting";
-        settings_.foremanUpdateLaunched = u.version;
+        self_.package = root;
     }
-    saveSettings();
-    Log("self-update: installer started for %s%s", u.version.c_str(), quitApp ? " (the app closes for it)" : "");
-    if (quitApp) quitRequested_ = true;
-    else Notify(1, "Foreman " + u.version + (host_ == Host::Game ? " installs when you close the game." : " installs when you close Foreman and the game."));
+    Log("self-update: Foreman %s downloaded and checked", version.c_str());
+    InstallForemanUpdate();
+}
+
+bool Manager::InstallForemanUpdate() {
+    SelfUpdate u = ForemanUpdate();
+    if (u.package.empty()) return false;
+    std::string msg;
+    if (!lib_.InstallForeman(u.package, &msg)) {
+        { std::lock_guard<std::mutex> lk(mu_); self_.state = "failed"; self_.error = msg; }
+        bump();
+        Notify(3, Fmt(TR("Could not update Foreman: %s"), msg.c_str()));
+        return false;
+    }
+    { std::lock_guard<std::mutex> lk(mu_); self_.state = "installed"; }
+    Log("self-update: Foreman %s is in place for the next game start", u.version.c_str());
+    Notify(1, Fmt(TR("Foreman %s is installed: it takes over the next time you start the game."), u.version.c_str()));
     bump();
     return true;
 }
@@ -1411,7 +1327,7 @@ void Manager::checkIn() {
     std::vector<int> acks;
     {
         std::lock_guard<std::mutex> lk(mu_);
-        b.set("state", host_ == Host::Game ? gameState_ : (gameRunning_ ? std::string("closed") : std::string("desktop")));
+        b.set("state", gameState_);
         events.swap(eventQueue_);
         times.swap(eventTimes_);
         acks = seenToAck_;
@@ -1515,7 +1431,8 @@ void Manager::checkIn() {
 }
 
 // ================================================================================================ notes
-void Manager::Notify(int level, const std::string& text) {
+void Manager::Notify(int level, const std::string& textIn) {
+    std::string text = TR(textIn);   // a whole English message a language file has; call sites translate the rest
     {
         std::lock_guard<std::mutex> lk(mu_);
         toasts_.push_back({nextToastId_++, text, level, NowUnix()});

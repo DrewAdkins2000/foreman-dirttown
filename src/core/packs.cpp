@@ -16,6 +16,7 @@
 
 #include "http.h"
 #include "json.h"
+#include "i18n.h"
 #include "util.h"
 
 #include <windows.h>
@@ -88,7 +89,7 @@ void Manager::CreatePack(bool withSettings, const std::string& title) {
             HttpResponse r = HttpRequest("POST", SiteUrl("/api/foreman/packs"), {{"Content-Type", "application/json"}}, b.dump(), 15000);
             Json j = Json::parse(r.body);
             if (r.ok() && j["code"].isString()) code = j["code"].str();
-            else err = r.status ? ("finepointinteractive.com answered: " + j["error"].str(Fmt("HTTP %d", r.status))) : ("No connection: " + r.error);
+            else err = r.status ? Fmt(TR("finepointinteractive.com answered: %s"), j["error"].str(Fmt("HTTP %d", r.status)).c_str()) : Fmt(TR("No connection: %s"), r.error.c_str());
         }
         {
             std::lock_guard<std::mutex> lk(mu_);
@@ -113,7 +114,7 @@ void Manager::LoadPack(const std::string& raw) {
             HttpResponse r = HttpRequest("GET", SiteUrl("/api/foreman/packs/" + code), {}, "", 15000);
             Json j = Json::parse(r.body);
             if (r.status == 404) { p.state = "failed"; p.error = "There is no setup with this code. Check it for typos."; }
-            else if (!r.ok() || !j["pack"].isObject()) { p.state = "failed"; p.error = r.status ? Fmt("finepointinteractive.com answered HTTP %d.", r.status) : "No connection: " + r.error; }
+            else if (!r.ok() || !j["pack"].isObject()) { p.state = "failed"; p.error = r.status ? Fmt("finepointinteractive.com answered HTTP %d.", r.status) : Fmt(TR("No connection: %s"), r.error.c_str()); }
             else {
                 const Json& pk = j["pack"];
                 p.state = "ready";
@@ -213,11 +214,11 @@ void Manager::ApplyPack(bool installMissing, bool updateDifferent, bool switchOf
         if (switchOffOthers)
             for (auto& f : p.extra) { if (StartsWith(f, "workshop:")) SetGameModOn(f, false); else SetEnabled(f, false); switched++; }
         { std::lock_guard<std::mutex> lk(mu_); pack_.state = "applied"; }
-        std::string what = Fmt("%s: %d download%s started", p.code.c_str(), installs, installs == 1 ? "" : "s");
-        if (switched) what += Fmt(", %d mod%s switched", switched, switched == 1 ? "" : "s");
-        if (settings) what += Fmt(", settings of %d mod%s copied", settings, settings == 1 ? "" : "s");
-        if (subscribe) what += Fmt(", %d Steam Workshop page%s opened: subscribe there", subscribe, subscribe == 1 ? "" : "s");
-        Notify(1, what + (installs ? ". Click \"Manual download\" on each Nexus page that opens." : "."));
+        std::string what = p.code + ": " + Fmt(TRN("%d download started", "%d downloads started", installs), installs);
+        if (switched) what += ", " + Fmt(TRN("%d mod switched", "%d mods switched", switched), switched);
+        if (settings) what += ", " + Fmt(TRN("settings of %d mod copied", "settings of %d mods copied", settings), settings);
+        if (subscribe) what += ", " + Fmt(TRN("%d Steam Workshop page opened: subscribe there", "%d Steam Workshop pages opened: subscribe there", subscribe), subscribe);
+        Notify(1, what + (installs ? std::string(". ") + TR("Click \"Manual download\" on each Nexus page that opens.") : std::string(".")));
         Log("share code %s used: %d installs, %d switched, %d settings", p.code.c_str(), installs, switched, settings);
         bump();
     });
@@ -355,8 +356,8 @@ int Manager::GuardSwitchOffFailing() {
         n++;
     }
     if (n) {
-        Notify(1, Fmt("Switched off %d mod%s that do%s not work on this Dirt Town version. Switch them on again in Installed once they are updated.",
-                      n, n == 1 ? "" : "s", n == 1 ? "es" : ""));
+        Notify(1, Fmt(TRN("Switched off %d mod that does not work on this Dirt Town version. Switch it on again in Installed once it is updated.",
+                          "Switched off %d mods that do not work on this Dirt Town version. Switch them on again in Installed once they are updated.", n), n));
     }
     return n;
 }

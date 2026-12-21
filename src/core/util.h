@@ -12,7 +12,7 @@ namespace dtmm {
 namespace fs = std::filesystem;
 
 constexpr const char* kProductName = "Foreman - Dirt Town Mod Manager";
-constexpr const char* kVersion = "2.0.3";
+constexpr const char* kVersion = "3.0.0";
 constexpr const char* kGameDomain = "dirttown";
 constexpr int kGameId = 11121;                 // Nexus Mods' id for Dirt Town
 constexpr int kSteamAppId = 5275590;
@@ -55,7 +55,8 @@ bool CopyTree(const fs::path& from, const fs::path& to, std::string* err = nullp
 bool RemoveTree(const fs::path& p, std::string* err = nullptr);
 bool RecycleTree(const fs::path& p);           // to the Recycle Bin (falls back to RemoveTree)
 bool IsLockedError(unsigned long winErr);
-fs::path AppDataDir();                         // %LOCALAPPDATA%\DirtTownModManager (made when missing)
+fs::path AppDataDir();                         // <game>\mods\.manager: the manager's settings, log and caches (made when missing)
+fs::path OldAppDataDir();                      // %LOCALAPPDATA%\DirtTownModManager, where Foreman 2.x kept them
 fs::path ExePath();                            // this process's exe
 fs::path ModulePath(void* addressInModule);    // the dll/exe that holds this address
 std::string FileVersionString(const fs::path& p);   // "2.3.1" from the version resource ("" when none)

@@ -1,5 +1,6 @@
 #include "modlib.h"
 #include "util.h"
+#include "i18n.h"
 
 #ifndef WIN32_LEAN_AND_MEAN
 #define WIN32_LEAN_AND_MEAN
@@ -10,6 +11,7 @@
 #include <windows.h>
 
 #include <algorithm>
+#include <atomic>
 #include <set>
 
 namespace dtmm {
@@ -325,21 +327,23 @@ void ModLibrary::queue(const PendingOp& op) {
         pending_.push_back(op);
     }
     savePending();
-    Log("queued until the game closes: %s %s -> %s (%s)", op.op.c_str(), op.from.c_str(), op.to.c_str(), op.note.c_str());
+    Log("queued for the next game start: %s %s -> %s (%s)", op.op.c_str(), op.from.c_str(), op.to.c_str(), op.note.c_str());
 }
 std::vector<PendingOp> ModLibrary::Pending() const { std::lock_guard<std::mutex> lk(mu_); return pending_; }
 bool ModLibrary::HasPending() const { std::lock_guard<std::mutex> lk(mu_); return !pending_.empty(); }
 void ModLibrary::ClearPending() { { std::lock_guard<std::mutex> lk(mu_); pending_.clear(); } savePending(); }
 
-int ModLibrary::ApplyPending(std::vector<std::string>* log) {
-    std::vector<PendingOp> ops = Pending(), left;
+int ApplyPendingOps(const fs::path& game, std::vector<PendingOp>& ops, std::vector<std::string>* log) {
+    std::vector<PendingOp> left;
+    fs::path data = game / L"mods" / L".manager";
+    auto abs = [&](const std::string& r) { fs::path p = P(r); return p.is_absolute() ? p : game / p; };
     for (auto& o : ops) {
         std::string err;
         bool ok = false;
         fs::path from = abs(o.from), to = o.to.empty() ? fs::path() : abs(o.to);
         std::error_code ec;
         if (o.op == "game_mod") {
-            // the game's On/Off of one of its mods, written again now that the game has closed
+            // the game's On/Off of one of its mods, written again before the game reads it
             ok = WriteModOff(P(o.note), o.from, o.to == "on", &err);
         } else if (o.op == "delete") {
             ok = !fs::exists(from, ec) || RecycleTree(from);
@@ -349,29 +353,64 @@ int ModLibrary::ApplyPending(std::vector<std::string>* log) {
             if (!fs::exists(from, ec)) ok = true;   // nothing staged any more
             else {
                 if (fs::exists(to, ec)) {
-                    fs::path bak = DataDir() / L"backups" / (to.filename().wstring() + L"-" + std::to_wstring(NowUnix()));
+                    fs::path bak = data / L"backups" / (to.filename().wstring() + L"-" + std::to_wstring(NowUnix()));
+                    fs::create_directories(bak.parent_path(), ec);
                     if (!MoveReplace(to, bak, &err)) { left.push_back(o); if (log) log->push_back("still locked: " + o.to + " (" + err + ")"); continue; }
                 }
                 ok = MoveReplace(from, to, &err);
             }
         }
         if (log) log->push_back(Fmt("%s %s%s%s: %s", o.op.c_str(), o.from.c_str(), o.to.empty() ? "" : " -> ", o.to.c_str(), ok ? "done" : ("failed: " + err).c_str()));
-        Log("pending %s %s -> %s: %s", o.op.c_str(), o.from.c_str(), o.to.c_str(), ok ? "done" : err.c_str());
         if (!ok) left.push_back(o);
     }
+    ops = left;
+    return (int)left.size();
+}
+
+int ModLibrary::ApplyPending(std::vector<std::string>* log) {
+    std::vector<PendingOp> ops = Pending();
+    std::vector<std::string> lines;
+    ApplyPendingOps(game_, ops, &lines);
+    for (auto& l : lines) Log("pending %s", l.c_str());
+    if (log) log->insert(log->end(), lines.begin(), lines.end());
     {
         std::lock_guard<std::mutex> lk(mu_);
-        pending_ = left;
+        pending_ = ops;
     }
     savePending();
     Scan();
-    return (int)left.size();
+    return (int)ops.size();
+}
+
+bool ReplaceInUse(const fs::path& src, const fs::path& dst, const fs::path& trashDir, std::string* err) {
+    std::error_code ec;
+    fs::create_directories(dst.parent_path(), ec);
+    if (CopyFileW(src.c_str(), dst.c_str(), FALSE)) return true;
+    DWORD e = GetLastError();
+    if (!IsLockedError(e) && e != ERROR_ACCESS_DENIED) { if (err) *err = Fmt("Windows error %lu", e); return false; }
+    // a loaded DLL can't be overwritten, but it can be renamed: move it aside (it is deleted at the next game start)
+    fs::create_directories(trashDir, ec);
+    static std::atomic<int> n{0};
+    fs::path aside = trashDir / (dst.filename().wstring() + L"-" + std::to_wstring(NowUnix()) + L"-" + std::to_wstring(++n));
+    if (!MoveFileExW(dst.c_str(), aside.c_str(), 0)) { if (err) *err = Fmt("in use (Windows error %lu)", GetLastError()); return false; }
+    if (CopyFileW(src.c_str(), dst.c_str(), FALSE)) return true;
+    e = GetLastError();
+    MoveFileExW(aside.c_str(), dst.c_str(), 0);   // put the old one back
+    if (err) *err = Fmt("Windows error %lu", e);
+    return false;
+}
+
+void EmptyTrash(const fs::path& game) {
+    std::error_code ec;
+    fs::path trash = game / L"mods" / L".manager" / L"trash";
+    if (!fs::is_directory(trash, ec)) return;
+    for (auto& e : fs::directory_iterator(trash, ec)) RemoveTree(e.path());
 }
 
 bool ModLibrary::renameOrQueue(const fs::path& from, const fs::path& to, bool gameRunning, std::string* msg, bool* queued) {
     if (queued) *queued = false;
     std::error_code ec;
-    if (fs::exists(to, ec)) { if (msg) *msg = "There is already a mod named " + U(to.filename()) + "."; return false; }
+    if (fs::exists(to, ec)) { if (msg) *msg = Fmt(TR("There is already a mod named %s."), U(to.filename()).c_str()); return false; }
     if (MoveFileExW(from.c_str(), to.c_str(), 0)) return true;
     DWORD e = GetLastError();
     if (gameRunning && IsLockedError(e)) {
@@ -785,8 +824,8 @@ bool ModLibrary::Find(const std::string& folder, ModEntry& out) const {
 // ------------------------------------------------------------------------------------------------ changes
 bool ModLibrary::SetEnabled(const std::string& folder, bool on, bool gameRunning, std::string* msg) {
     ModEntry m;
-    if (!Find(folder, m)) { if (msg) *msg = "No mod named " + folder; return false; }
-    if (m.system) { if (msg) *msg = m.displayName() + " is part of the mod setup and stays on."; return false; }
+    if (!Find(folder, m)) { if (msg) *msg = Fmt(TR("No mod named %s"), folder.c_str()); return false; }
+    if (m.system) { if (msg) *msg = Fmt(TR("%s is part of the mod setup and stays on."), m.displayName().c_str()); return false; }
     bool ok = true, queued = false;
     if (on) {
         if (m.parked) {
@@ -811,28 +850,27 @@ bool ModLibrary::SetEnabled(const std::string& folder, bool on, bool gameRunning
             ok = renameOrQueue(m.path, to, gameRunning, msg, &queued);
         }
     }
-    if (ok) Log("%s %s%s", on ? "enabled" : "disabled", folder.c_str(), queued ? " (after the game closes)" : "");
-    if (ok && msg && msg->empty()) *msg = Fmt("%s %s.%s", m.displayName().c_str(), on ? "is on" : "is off",
-                                             gameRunning ? " Restart the game for it to take effect." : "");
+    if (ok) Log("%s %s%s", on ? "enabled" : "disabled", folder.c_str(), queued ? " (at the next game start)" : "");
+    if (ok && msg && msg->empty()) *msg = Fmt(TR(on ? "%s is on." : "%s is off."), m.displayName().c_str()) +
+                                         (gameRunning ? std::string(" ") + TR("Restart the game for it to take effect.") : std::string());
     Scan();
     return ok;
 }
 
 bool ModLibrary::Uninstall(const std::string& folder, bool gameRunning, std::string* msg) {
     ModEntry m;
-    if (!Find(folder, m)) { if (msg) *msg = "No mod named " + folder; return false; }
-    if (m.system) { if (msg) *msg = m.displayName() + " is part of the mod setup."; return false; }
+    if (!Find(folder, m)) { if (msg) *msg = Fmt(TR("No mod named %s"), folder.c_str()); return false; }
+    if (m.system) { if (msg) *msg = Fmt(TR("%s is part of the mod setup."), m.displayName().c_str()); return false; }
     bool queued = false;
     bool ok = deleteOrQueue(m.path, gameRunning, msg, &queued);
     if (ok && queued && m.hasToml && !m.isZip) {
-        std::string t;   // off now, gone when the game closes
+        std::string t;   // off now, gone at the next game start
         if (ReadFileText(m.path / L"mod.toml", t)) WriteFileAtomic(m.path / L"mod.toml", SetTomlEnabled(t, false));
     }
     if (ok) {
         { std::lock_guard<std::mutex> lk(mu_); links_.erase(m.folder); updates_.erase(m.folder); }
         saveLinks();
-        if (msg) *msg = queued ? m.displayName() + " is switched off and will be removed when the game closes."
-                               : m.displayName() + " was moved to the Recycle Bin.";
+        if (msg) *msg = Fmt(TR(queued ? "%s is switched off and will be removed at the next game start." : "%s was moved to the Recycle Bin."), m.displayName().c_str());
         Log("uninstalled %s%s", folder.c_str(), queued ? " (queued)" : "");
     }
     Scan();
@@ -842,10 +880,9 @@ bool ModLibrary::Uninstall(const std::string& folder, bool gameRunning, std::str
 // After "Access is denied": what the player can do about it.
 static std::string DeniedHint(unsigned long winErr, const fs::path& mods) {
     if (winErr != ERROR_ACCESS_DENIED && winErr != ERROR_SHARING_VIOLATION) return "";
-    return " Windows did not let Foreman write to " + U(mods.wstring()) +
-           ". If your antivirus blocked it, allow Foreman (or the mod's folder) and press RETRY; if it happens every time, "
-           "the game folder may be read-only for your account: right-click it, Properties > Security, and give your "
-           "account Modify.";
+    return " " + Fmt(TR("Windows did not let Foreman write to %s. If your antivirus blocked it, allow Foreman (or the mod's "
+                        "folder) and press RETRY; if it happens every time, the game folder may be read-only for your account: "
+                        "right-click it, Properties > Security, and give your account Modify."), U(mods.wstring()).c_str());
 }
 
 // <game>\foreman_chain_<its product name>.dll: another loader Foreman starts alongside itself
@@ -873,6 +910,17 @@ InstallResult ModLibrary::InstallStaged(const fs::path& staged, const std::strin
         return nullptr;
     };
 
+    if (plan.hasLoader && IContains(FileProductName(plan.loaderRoot / L"version.dll"), "Foreman")) {
+        std::string m;
+        r.ok = InstallForeman(plan.loaderRoot, &m);
+        if (!r.ok) { r.error = m; return r; }
+        r.messages.push_back(m);
+        r.loaderUpdated = true;
+        r.needsRestart = true;
+        r.folders.push_back(kLoaderFolder);
+        if (link.modId) { { std::lock_guard<std::mutex> lk(mu_); links_[kLoaderFolder] = link; } saveLinks(); }
+        return r;
+    }
     bool foreman = IContains(FileProductName(game_ / L"version.dll"), "Foreman");
     if (plan.hasLoader && foreman) {
         // the Dirt Town Mod Loader runs alongside Foreman (foreman_chain_<name>.dll): mods made for its newer versions
@@ -902,7 +950,7 @@ InstallResult ModLibrary::InstallStaged(const fs::path& staged, const std::strin
         r.needsRestart = true;
         r.folders.push_back(kLoaderFolder);
         r.messages.push_back((prod.empty() ? std::string("The mod loader") : prod) + " " + newV + " runs alongside Foreman from the next game start" +
-                             (queuedIt ? " (it goes in when the game closes)" : "") + ": mods made for it get its Luau, site edits and settings.");
+                             (queuedIt ? " (it goes in at the next game start)" : "") + ": mods made for it get its Luau, site edits and settings.");
         if (link.modId) { std::lock_guard<std::mutex> lk(mu_); links_[kLoaderFolder] = link; }
         Log("%s %s set up alongside Foreman as %s%s", prod.c_str(), newV.c_str(), U(chain.filename()).c_str(), queuedIt ? " (queued)" : "");
         plan.hasLoader = false;
@@ -916,7 +964,7 @@ InstallResult ModLibrary::InstallStaged(const fs::path& staged, const std::strin
         fs::create_directories(spareDir, ec);
         std::string err;
         // the spare copy: the loader itself swaps it in at the next start when it is newer
-        if (!CopyTree(dll, spareDir / L"version.dll", &err)) { r.error = "Could not write the loader's spare copy: " + err; return r; }
+        if (!CopyTree(dll, spareDir / L"version.dll", &err)) { r.error = Fmt(TR("Could not write the loader's spare copy: %s"), err.c_str()); return r; }
         if (!gameRunning) {
             if (!CopyFileW(dll.c_str(), (game_ / L"version.dll").c_str(), FALSE)) {
                 r.messages.push_back("version.dll is in use; the loader will update itself at the next start.");
@@ -959,7 +1007,8 @@ InstallResult ModLibrary::InstallStaged(const fs::path& staged, const std::strin
         bool exists = fs::exists(target, ec);
         if (!exists) {
             if (!MoveReplace(item.src, target, &err)) {
-                r.error = "Could not install " + name + ": " + err + DeniedHint(GetLastError(), mods);
+                DWORD werr = GetLastError();
+                r.error = Fmt(TR("Could not install %s: %s"), name.c_str(), err.c_str()) + DeniedHint(werr, mods);
                 return r;
             }
         } else {
@@ -969,8 +1018,9 @@ InstallResult ModLibrary::InstallStaged(const fs::path& staged, const std::strin
             fs::path bak = bakDir / P(name + "-" + std::to_string(NowUnix()));
             if (MoveFileExW(target.c_str(), bak.c_str(), MOVEFILE_COPY_ALLOWED)) {
                 if (!MoveReplace(item.src, target, &err)) {
+                    DWORD werr = GetLastError();
                     MoveFileExW(bak.c_str(), target.c_str(), 0);   // put the old one back
-                    r.error = "Could not install " + name + ": " + err + DeniedHint(GetLastError(), mods);
+                    r.error = Fmt(TR("Could not install %s: %s"), name.c_str(), err.c_str()) + DeniedHint(werr, mods);
                     return r;
                 }
                 // prune old backups of this mod
@@ -980,12 +1030,12 @@ InstallResult ModLibrary::InstallStaged(const fs::path& staged, const std::strin
                 std::sort(baks.begin(), baks.end());
                 while (baks.size() > 2) { RemoveTree(baks.front()); baks.erase(baks.begin()); }
             } else if (gameRunning && IsLockedError(GetLastError())) {
-                // its DLL is loaded: stage the new copy and swap it in when the game closes
+                // its DLL is loaded: stage the new copy; Foreman swaps it in at the next game start
                 fs::path stage = DataDir() / L"staged" / P(name + "-" + std::to_string(NowUnix()));
-                if (!MoveReplace(item.src, stage, &err)) { r.error = "Could not stage " + name + ": " + err; return r; }
+                if (!MoveReplace(item.src, stage, &err)) { r.error = Fmt(TR("Could not stage %s: %s"), name.c_str(), err.c_str()); return r; }
                 queue({"replace", rel(stage), rel(target), "update of " + name});
                 r.pending = true;
-                r.messages.push_back(name + " is in use by the game: the update is applied when the game closes.");
+                r.messages.push_back(name + " is in use by the game: the update is put in place at the next game start.");
             } else {
                 r.error = Fmt("Could not replace %s (Windows error %lu).", name.c_str(), GetLastError());
                 return r;
@@ -1011,24 +1061,59 @@ fs::path ModLibrary::LoaderLog() const {
     return fs::last_write_time(f, ec) >= fs::last_write_time(k, ec) ? f : k;   // the one the last start wrote
 }
 
-bool ModLibrary::RepairLoader(bool gameRunning, std::string* msg) {
+// Another loader in Foreman's place (version.dll next to dirttown.exe) keeps running alongside Foreman as
+// foreman_chain_<its name>.dll. A loaded DLL can be renamed, so this works while the game runs.
+static void KeepOtherLoader(const fs::path& game) {
+    std::error_code ec;
+    fs::path dst = game / L"version.dll";
+    if (!fs::is_regular_file(dst, ec) || IContains(FileProductName(dst), "Foreman")) return;
+    std::string prod = FileProductName(dst);
+    fs::path chain = ChainPathFor(game, prod);
+    if (MoveFileExW(dst.c_str(), chain.c_str(), MOVEFILE_REPLACE_EXISTING | MOVEFILE_COPY_ALLOWED))
+        Log("kept %s running alongside Foreman (%s)", prod.c_str(), U(chain.filename()).c_str());
+}
+
+bool ModLibrary::RepairLoader(std::string* msg) {
     std::error_code ec;
     fs::path spare = LoaderSpare(), dst = game_ / L"version.dll";
-    if (!fs::is_regular_file(spare, ec)) { if (msg) *msg = "Foreman's spare copy is missing: run Foreman's installer again."; return false; }
-    if (gameRunning) { if (msg) *msg = "Close the game first: the loader starts with it."; return false; }
-    if (fs::is_regular_file(dst, ec) && !IContains(FileProductName(dst), "Foreman")) {
-        // the other loader keeps running alongside Foreman (foreman_chain_<its name>.dll next to dirttown.exe)
-        std::string prod = FileProductName(dst);
-        fs::path chain = ChainPathFor(game_, prod);
-        MoveFileExW(dst.c_str(), chain.c_str(), MOVEFILE_REPLACE_EXISTING | MOVEFILE_COPY_ALLOWED);
-        Log("kept %s running alongside Foreman (%s)", prod.c_str(), U(chain.filename()).c_str());
-    }
-    if (!CopyFileW(spare.c_str(), dst.c_str(), FALSE)) {
-        if (msg) *msg = Fmt("Could not write version.dll (Windows error %lu).", GetLastError());
+    if (!fs::is_regular_file(spare, ec)) { if (msg) *msg = "Foreman's spare copy is missing: extract the Foreman download into the game folder again."; return false; }
+    KeepOtherLoader(game_);
+    std::string err;
+    if (!ReplaceInUse(spare, dst, DataDir() / L"trash", &err)) {
+        if (msg) *msg = Fmt(TR("Could not write version.dll (%s)."), err.c_str());
         return false;
     }
-    if (msg) *msg = "Foreman " + FileVersionString(dst) + " is in place. Mods load at the next game start.";
+    if (msg) *msg = Fmt(TR("Foreman %s is in place. It takes over at the next game start."), FileVersionString(dst).c_str());
     Log("loader restored from its spare copy");
+    Scan();
+    return true;
+}
+
+bool ModLibrary::InstallForeman(const fs::path& root, std::string* msg) {
+    // root is a Foreman download: version.dll, mods\foreman, mods\mod_manager, laid out like the game folder
+    std::error_code ec;
+    if (!fs::is_regular_file(root / L"version.dll", ec) || !fs::is_directory(root / L"mods" / L"mod_manager", ec)) {
+        if (msg) *msg = "This is not a Foreman download.";
+        return false;
+    }
+    std::string newV = FileVersionString(root / L"version.dll");
+    KeepOtherLoader(game_);
+    fs::path trash = DataDir() / L"trash";
+    int files = 0;
+    for (auto it = fs::recursive_directory_iterator(root, ec); !ec && it != fs::recursive_directory_iterator(); it.increment(ec)) {
+        if (!it->is_regular_file(ec)) continue;
+        fs::path rel = fs::relative(it->path(), root, ec);
+        if (ec || rel.empty() || *rel.begin() == L"..") continue;
+        std::string err;
+        if (!ReplaceInUse(it->path(), game_ / rel, trash, &err)) {
+            if (msg) *msg = Fmt(TR("Could not update Foreman's %s: %s."), U(rel.wstring()).c_str(), err.c_str());
+            Log("Foreman %s: %s failed: %s", newV.c_str(), U(rel.wstring()).c_str(), err.c_str());
+            return false;
+        }
+        files++;
+    }
+    Log("Foreman %s put in place (%d files)", newV.c_str(), files);
+    if (msg) *msg = Fmt(TR("Foreman %s is in place: it takes over at the next game start."), newV.c_str());
     Scan();
     return true;
 }
@@ -1097,7 +1182,7 @@ bool ModLibrary::DeleteProfile(const std::string& name) {
 bool ModLibrary::ApplyProfile(const std::string& name, bool gameRunning, std::string* msg) {
     Json j = LoadProfiles(DataDir() / L"profiles.json");
     const Json& list = j["profiles"][name.c_str()];
-    if (!list.isArray()) { if (msg) *msg = "No profile named " + name; return false; }
+    if (!list.isArray()) { if (msg) *msg = Fmt(TR("No profile named %s"), name.c_str()); return false; }
     std::set<std::string> want;
     for (auto& f : list.items()) want.insert(Lower(f.str()));
     int changed = 0, failed = 0;
@@ -1109,8 +1194,9 @@ bool ModLibrary::ApplyProfile(const std::string& name, bool gameRunning, std::st
             if (SetEnabled(m.folder, should, gameRunning, &e)) changed++; else failed++;
         }
     }
-    if (msg) *msg = Fmt("Profile \"%s\": %d mod(s) switched%s.%s", name.c_str(), changed, failed ? Fmt(", %d failed", failed).c_str() : "",
-                        gameRunning && changed ? " Restart the game for it to take effect." : "");
+    if (msg) *msg = Fmt(TRN("Profile \"%s\": %d mod switched", "Profile \"%s\": %d mods switched", changed), name.c_str(), changed) +
+                    (failed ? Fmt(TR(", %d failed"), failed) : std::string()) + "." +
+                    (gameRunning && changed ? std::string(" ") + TR("Restart the game for it to take effect.") : std::string());
     return failed == 0;
 }
 

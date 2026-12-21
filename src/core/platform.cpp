@@ -83,110 +83,6 @@ bool RegWrite(HKEY root, const wchar_t* key, const wchar_t* name, const std::wst
     return r == ERROR_SUCCESS;
 }
 
-// ---- Valve KeyValues (.vdf / .acf): flattened into "a/b/c" (lower-case keys) -> value
-std::map<std::string, std::string> ParseVdf(const std::string& text, std::vector<std::pair<std::string, std::string>>* all = nullptr) {
-    std::map<std::string, std::string> out;
-    std::vector<std::string> stack;
-    std::string pendingKey;
-    bool haveKey = false;
-    size_t i = 0, n = text.size();
-    auto readString = [&](std::string& s) {
-        i++;   // opening quote
-        while (i < n && text[i] != '"') {
-            if (text[i] == '\\' && i + 1 < n) {
-                char e = text[i + 1];
-                s += e == 'n' ? '\n' : e == 't' ? '\t' : e;
-                i += 2;
-            } else s += text[i++];
-        }
-        i++;   // closing quote
-    };
-    auto path = [&](const std::string& leaf) {
-        std::string p;
-        for (auto& s : stack) p += s + "/";
-        return p + Lower(leaf);
-    };
-    while (i < n) {
-        char c = text[i];
-        if (c == '"') {
-            std::string s;
-            readString(s);
-            if (!haveKey) { pendingKey = s; haveKey = true; }
-            else {
-                out[path(pendingKey)] = s;
-                if (all) all->emplace_back(Lower(pendingKey), s);
-                haveKey = false;
-            }
-        } else if (c == '{') {
-            stack.push_back(haveKey ? Lower(pendingKey) : std::string());
-            haveKey = false;
-            i++;
-        } else if (c == '}') {
-            if (!stack.empty()) stack.pop_back();
-            haveKey = false;
-            i++;
-        } else if (c == '/' && i + 1 < n && text[i + 1] == '/') {
-            while (i < n && text[i] != '\n') i++;
-        } else i++;
-    }
-    return out;
-}
-
-std::vector<fs::path> SteamRoots() {
-    std::vector<fs::path> roots;
-    auto add = [&](const std::wstring& p) {
-        if (p.empty()) return;
-        fs::path path = fs::path(p).lexically_normal();
-        std::error_code ec;
-        if (!fs::is_directory(path, ec)) return;
-        for (auto& r : roots) if (Lower(U(r)) == Lower(U(path))) return;
-        roots.push_back(path);
-    };
-    add(RegRead(HKEY_CURRENT_USER, L"Software\\Valve\\Steam", L"SteamPath"));
-    add(RegRead(HKEY_LOCAL_MACHINE, L"SOFTWARE\\WOW6432Node\\Valve\\Steam", L"InstallPath"));
-    add(RegRead(HKEY_LOCAL_MACHINE, L"SOFTWARE\\Valve\\Steam", L"InstallPath"));
-    wchar_t pf[MAX_PATH];
-    if (GetEnvironmentVariableW(L"ProgramFiles(x86)", pf, MAX_PATH)) add(std::wstring(pf) + L"\\Steam");
-    return roots;
-}
-
-std::vector<fs::path> SteamLibraries() {
-    std::vector<fs::path> libs;
-    auto add = [&](const fs::path& p) {
-        fs::path n = p.lexically_normal();
-        for (auto& l : libs) if (Lower(U(l)) == Lower(U(n))) return;
-        libs.push_back(n);
-    };
-    for (auto& root : SteamRoots()) {
-        add(root);
-        std::string text;
-        if (!ReadFileText(root / "steamapps" / "libraryfolders.vdf", text) && !ReadFileText(root / "config" / "libraryfolders.vdf", text))
-            continue;
-        std::vector<std::pair<std::string, std::string>> all;
-        ParseVdf(text, &all);
-        for (auto& kv : all) {
-            if (kv.first == "path") add(P(kv.second));
-            else if (kv.second.size() > 2 && kv.second[1] == ':' && kv.first.find_first_not_of("0123456789") == std::string::npos)
-                add(P(kv.second));   // old format: "1" "D:\\SteamLibrary"
-        }
-    }
-    return libs;
-}
-
-// Fill branch/build from the appmanifest in `steamapps`; returns the install folder ("" if no manifest).
-fs::path ReadManifest(const fs::path& steamapps, GameInstall& g) {
-    std::string text;
-    if (!ReadFileText(steamapps / Fmt("appmanifest_%d.acf", kSteamAppId), text)) return {};
-    auto kv = ParseVdf(text);
-    std::string installdir = kv["appstate/installdir"];
-    g.steamBuildId = kv["appstate/buildid"];
-    std::string beta = kv["appstate/userconfig/betakey"];
-    if (beta.empty()) beta = kv["appstate/mountedconfig/betakey"];
-    g.branch = beta.empty() ? "public" : beta;
-    if (installdir.empty()) return {};
-    return steamapps / "common" / P(installdir);
-}
-
 std::wstring Quote(const fs::path& p) {
     std::wstring s = p.wstring();
     while (s.size() > 3 && (s.back() == L'\\' || s.back() == L'/')) s.pop_back();
@@ -322,58 +218,15 @@ bool IsGameDir(const fs::path& dir) {
     return fs::is_regular_file(dir / L"dirttown.exe", ec);
 }
 
-GameInstall FindGame() {
-    GameInstall g;
-    std::string own = RegGet("GameDir");
-    if (!own.empty() && IsGameDir(P(own))) {
-        g.dir = P(own);
-        // <library>\steamapps\common\<folder>: read its manifest for the branch and build
-        fs::path steamapps = g.dir.parent_path().parent_path();
-        GameInstall m;
-        fs::path mdir = ReadManifest(steamapps, m);
-        if (!mdir.empty() && SamePath(mdir, g.dir)) { g.branch = m.branch; g.steamBuildId = m.steamBuildId; }
-        return g;
-    }
-    for (auto& lib : SteamLibraries()) {
-        GameInstall m;
-        fs::path dir = ReadManifest(lib / "steamapps", m);
-        if (!dir.empty() && IsGameDir(dir)) {
-            std::error_code ec;
-            fs::path real = fs::canonical(dir, ec);   // Steam keeps a lower-case SteamPath: get the real spelling
-            m.dir = ec || real.empty() ? dir : real;
-            return m;
-        }
-    }
-    return g;
-}
-
-uint32_t FindGameProcess() {
-    HandleCloser snap(CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0));
-    if (snap.h == INVALID_HANDLE_VALUE) return 0;
-    PROCESSENTRY32W pe = {sizeof pe};
-    for (BOOL ok = Process32FirstW(snap.h, &pe); ok; ok = Process32NextW(snap.h, &pe))
-        if (_wcsicmp(pe.szExeFile, L"dirttown.exe") == 0) return pe.th32ProcessID;
-    return 0;
-}
-
-void LaunchGame() {
-    std::wstring url = L"steam://rungameid/" + std::to_wstring(kSteamAppId);
-    ShellExecuteW(nullptr, L"open", url.c_str(), nullptr, nullptr, SW_SHOWNORMAL);
-}
-
-bool AskGameToClose(uint32_t pid) {
-    if (!pid) return false;
-    struct Ctx { DWORD pid; int posted; } ctx = {pid, 0};
+void QuitGame() {
+    // the game's own top-level windows get WM_CLOSE, as if the player closed the window
+    DWORD pid = GetCurrentProcessId();
     EnumWindows([](HWND h, LPARAM lp) -> BOOL {
-        auto c = (Ctx*)lp;
         DWORD p = 0;
         GetWindowThreadProcessId(h, &p);
-        if (p == c->pid && IsWindowVisible(h) && !GetWindow(h, GW_OWNER)) {
-            if (PostMessageW(h, WM_CLOSE, 0, 0)) c->posted++;
-        }
+        if (p == (DWORD)lp && IsWindowVisible(h) && !GetWindow(h, GW_OWNER)) PostMessageW(h, WM_CLOSE, 0, 0);
         return TRUE;
-    }, (LPARAM)&ctx);
-    return ctx.posted > 0;
+    }, (LPARAM)pid);
 }
 
 // ------------------------------------------------------------------------------------------------ archives
@@ -493,252 +346,116 @@ bool DecodeImage(const std::vector<uint8_t>& bytes, int maxW, int maxH, ImageRGB
     return ok;
 }
 
-// ------------------------------------------------------------------------------------------------ nxm handler
-std::string NxmHandlerCommand() { return U(RegRead(HKEY_CURRENT_USER, kNxmCommandKey, nullptr)); }
-
-bool NxmHandlerIsUs(const fs::path& exe) { return SamePath(CommandExe(NxmHandlerCommand()), exe); }
-
-bool RegisterNxmHandler(const fs::path& exe, std::string* previous) {
-    std::string prev = NxmHandlerCommand();
-    // a command that already points at a Dirt Town Mod Manager is ours: nothing to give back later
-    if (previous) *previous = PointsAtAManager(prev) ? std::string() : prev;
-    std::wstring e = exe.wstring();
-    bool ok = RegWrite(HKEY_CURRENT_USER, kNxmKey, nullptr, L"URL:NXM Protocol") &&
-              RegWrite(HKEY_CURRENT_USER, kNxmKey, L"URL Protocol", L"") &&
-              RegWrite(HKEY_CURRENT_USER, L"Software\\Classes\\nxm\\DefaultIcon", nullptr, L"\"" + e + L"\",0") &&
-              RegWrite(HKEY_CURRENT_USER, kNxmCommandKey, nullptr, L"\"" + e + L"\" \"%1\"");
-    NotifyAssoc();
-    return ok;
-}
-
-bool RestoreNxmHandler(const std::string& previous) {
-    std::string now = NxmHandlerCommand();
-    bool ours = PointsAtAManager(now);
-    if (!now.empty() && !ours) return true;   // another program took nxm:// over since: leave it to them
-    bool ok = true;
-    if (previous.empty()) {
-        if (ours) {
-            LONG r = RegDeleteTreeW(HKEY_CURRENT_USER, kNxmKey);
-            ok = r == ERROR_SUCCESS || r == ERROR_FILE_NOT_FOUND;
-        }
-    } else {
-        ok = RegWrite(HKEY_CURRENT_USER, kNxmKey, nullptr, L"URL:NXM Protocol") &&
-             RegWrite(HKEY_CURRENT_USER, kNxmKey, L"URL Protocol", L"") &&
-             RegWrite(HKEY_CURRENT_USER, kNxmCommandKey, nullptr, W(previous));
-        fs::path exe = CommandExe(previous);
-        if (!exe.empty()) RegWrite(HKEY_CURRENT_USER, L"Software\\Classes\\nxm\\DefaultIcon", nullptr, L"\"" + exe.wstring() + L"\",0");
-    }
-    NotifyAssoc();
-    return ok;
-}
-
-// ------------------------------------------------------------------------------------------------ our registry key
-std::string RegGet(const char* name) { return U(RegRead(HKEY_CURRENT_USER, kOurKey, W(name ? name : "").c_str())); }
-
-bool RegSet(const char* name, const std::string& value) {
-    return RegWrite(HKEY_CURRENT_USER, kOurKey, W(name ? name : "").c_str(), W(value));
-}
-
-fs::path DesktopAppPath() {
-    std::string dir = RegGet("InstallDir");
-    if (dir.empty()) return {};
-    fs::path p = P(dir) / kExeName;
-    std::error_code ec;
-    return fs::is_regular_file(p, ec) ? p : fs::path();
-}
-
-// ------------------------------------------------------------------------------------------------ the pipe
+// ------------------------------------------------------------------------------------------------ the old desktop app
+// Foreman 2.x came with an installer, a desktop app (DirtTownModManager.exe), the nxm:// link handler, a daily
+// "Foreman Update" task and Start menu shortcuts. Foreman 3 is only the mod in the game folder: this takes the rest
+// away once, without touching the game folder (the old uninstaller would remove mods\mod_manager, so it must not run).
 namespace {
 
-constexpr DWORD kPipeBuf = 64 * 1024;
+std::wstring OurReg(const wchar_t* name) { return RegRead(HKEY_CURRENT_USER, kOurKey, name); }
 
-struct PipeCtx {
-    HANDLE pipe = INVALID_HANDLE_VALUE;
-    HANDLE stop = nullptr;
-    std::function<void(const std::string&)> onMessage;
-};
-
-// Wait for an overlapped operation; false when stopped, failed or timed out (the I/O is cancelled then).
-bool WaitIo(HANDLE h, OVERLAPPED& ov, HANDLE stop, DWORD timeoutMs, DWORD& got, DWORD* err = nullptr) {
-    HANDLE events[2] = {stop, ov.hEvent};
-    DWORD w = WaitForMultipleObjects(stop ? 2 : 1, stop ? events : events + 1, FALSE, timeoutMs);
-    if (w != (stop ? WAIT_OBJECT_0 + 1 : WAIT_OBJECT_0)) {
-        CancelIoEx(h, &ov);
-        GetOverlappedResult(h, &ov, &got, TRUE);
-        if (err) *err = ERROR_OPERATION_ABORTED;
-        return false;
+bool DesktopAppRunning(const fs::path& dir) {
+    HandleCloser snap(CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0));
+    if (snap.h == INVALID_HANDLE_VALUE) return false;
+    PROCESSENTRY32W pe = {sizeof pe};
+    for (BOOL ok = Process32FirstW(snap.h, &pe); ok; ok = Process32NextW(snap.h, &pe)) {
+        if (_wcsicmp(pe.szExeFile, kExeName) != 0) continue;
+        HandleCloser h(OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, pe.th32ProcessID));
+        wchar_t path[MAX_PATH * 2];
+        DWORD n = MAX_PATH * 2;
+        if (!h.h || !QueryFullProcessImageNameW(h.h, 0, path, &n)) return true;   // can't tell: assume it is ours
+        if (dir.empty() || SamePath(fs::path(path).parent_path(), dir)) return true;
     }
-    if (!GetOverlappedResult(h, &ov, &got, FALSE)) { if (err) *err = GetLastError(); return false; }
-    if (err) *err = 0;
-    return true;
+    return false;
 }
 
-// Start an overlapped read/write and wait for it.
-bool PipeIo(bool write, HANDLE h, void* buf, DWORD len, HANDLE stop, DWORD timeoutMs, DWORD& got, DWORD* err = nullptr) {
-    OVERLAPPED ov = {};
-    HandleCloser ev(CreateEventW(nullptr, TRUE, FALSE, nullptr));
-    ov.hEvent = ev.h;
-    got = 0;
-    BOOL ok = write ? WriteFile(h, buf, len, nullptr, &ov) : ReadFile(h, buf, len, nullptr, &ov);
-    if (!ok) {
-        DWORD e = GetLastError();
-        if (e == ERROR_MORE_DATA) {   // a message bigger than buf: this part was read
-            GetOverlappedResult(h, &ov, &got, FALSE);
-            if (err) *err = e;
-            return false;
-        }
-        if (e != ERROR_IO_PENDING) { if (err) *err = e; return false; }
-    }
-    return WaitIo(h, ov, stop, timeoutMs, got, err);
-}
-
-DWORD WINAPI PipeThread(void* arg) {
-    std::unique_ptr<PipeCtx> ctx((PipeCtx*)arg);
-    HANDLE pipe = ctx->pipe;
-    std::vector<char> buf(kPipeBuf);
-    while (WaitForSingleObject(ctx->stop, 0) != WAIT_OBJECT_0) {
-        OVERLAPPED ov = {};
-        HandleCloser ev(CreateEventW(nullptr, TRUE, FALSE, nullptr));
-        ov.hEvent = ev.h;
-        bool connected = false;
-        if (ConnectNamedPipe(pipe, &ov)) connected = true;
-        else {
-            DWORD e = GetLastError();
-            if (e == ERROR_PIPE_CONNECTED) connected = true;
-            else if (e == ERROR_IO_PENDING) {
-                DWORD got = 0;
-                connected = WaitIo(pipe, ov, ctx->stop, INFINITE, got);
-            } else if (e == ERROR_NO_DATA) {   // the client already left
-                DisconnectNamedPipe(pipe);
-                continue;
-            }
-        }
-        if (WaitForSingleObject(ctx->stop, 0) == WAIT_OBJECT_0) { if (connected) DisconnectNamedPipe(pipe); break; }
-        if (!connected) { DisconnectNamedPipe(pipe); Sleep(50); continue; }
-
-        // one message (a line, up to 64 KB; the rest of a bigger one is dropped)
-        std::string line;
-        for (;;) {
-            DWORD got = 0, err = 0;
-            bool ok = PipeIo(false, pipe, buf.data(), (DWORD)buf.size(), ctx->stop, 5000, got, &err);
-            if (line.size() < kPipeBuf) line.append(buf.data(), std::min<size_t>(got, kPipeBuf - line.size()));
-            if (ok || err != ERROR_MORE_DATA) break;
-        }
-        size_t nl = line.find_first_of("\r\n");
-        if (nl != std::string::npos) line.resize(nl);
-        DWORD wrote = 0;
-        char reply[] = "ok";
-        PipeIo(true, pipe, reply, 2, ctx->stop, 2000, wrote);
-        // let the client read the reply and hang up before we disconnect (that would discard it)
-        DWORD got = 0;
-        char drain[16];
-        PipeIo(false, pipe, drain, sizeof drain, ctx->stop, 1000, got);
-        DisconnectNamedPipe(pipe);
-        line = Trim(line);
-        if (!line.empty() && ctx->onMessage) {
-            try { ctx->onMessage(line); } catch (...) { Log("pipe: a message handler threw"); }
-        }
-    }
-    CloseHandle(pipe);
-    CloseHandle(ctx->stop);
-    return 0;
+fs::path KnownFolder(REFKNOWNFOLDERID id) {
+    PWSTR p = nullptr;
+    fs::path out;
+    if (SUCCEEDED(SHGetKnownFolderPath(id, 0, nullptr, &p))) out = p;
+    CoTaskMemFree(p);
+    return out;
 }
 
 }  // namespace
 
-// FOREMAN_TEST_PIPE: tests run their own Foreman beside the player's open one
-static std::wstring PipeName() {
-    wchar_t buf[128];
-    DWORD n = GetEnvironmentVariableW(L"FOREMAN_TEST_PIPE", buf, 128);
-    if (n && n < 128) return L"\\\\.\\pipe\\" + std::wstring(buf, n);
-    return W(kPipeName);
-}
-
-bool PipeServer::Start(std::function<void(const std::string&)> onMessage) {
-    if (thread_) return true;
-    std::wstring name = PipeName();
-    HANDLE pipe = CreateNamedPipeW(name.c_str(), PIPE_ACCESS_DUPLEX | FILE_FLAG_OVERLAPPED | FILE_FLAG_FIRST_PIPE_INSTANCE,
-                                   PIPE_TYPE_MESSAGE | PIPE_READMODE_MESSAGE | PIPE_WAIT | PIPE_REJECT_REMOTE_CLIENTS,
-                                   PIPE_UNLIMITED_INSTANCES, 4096, kPipeBuf, 0, nullptr);
-    if (pipe == INVALID_HANDLE_VALUE) return false;   // ERROR_ACCESS_DENIED: another manager listens
-    HANDLE stop = CreateEventW(nullptr, TRUE, FALSE, nullptr);
-    if (!stop) { CloseHandle(pipe); return false; }
-    HANDLE threadStop = nullptr;   // the thread's own handle, so Stop() can close ours even when called from onMessage
-    if (!DuplicateHandle(GetCurrentProcess(), stop, GetCurrentProcess(), &threadStop, 0, FALSE, DUPLICATE_SAME_ACCESS)) {
-        CloseHandle(pipe); CloseHandle(stop); return false;
-    }
-    auto ctx = new PipeCtx{pipe, threadStop, std::move(onMessage)};
-    HANDLE th = CreateThread(nullptr, 0, PipeThread, ctx, 0, nullptr);
-    if (!th) { delete ctx; CloseHandle(pipe); CloseHandle(stop); CloseHandle(threadStop); return false; }
-    thread_ = th;
-    stop_ = stop;
-    return true;
-}
-
-void PipeServer::Stop() {
-    if (!thread_) return;
-    SetEvent((HANDLE)stop_);
-    if (GetThreadId((HANDLE)thread_) != GetCurrentThreadId()) WaitForSingleObject((HANDLE)thread_, INFINITE);
-    // (Stop from inside onMessage: the thread ends by itself after the handler returns)
-    CloseHandle((HANDLE)thread_);
-    thread_ = nullptr;
-    CloseHandle((HANDLE)stop_);   // the thread has its own handle to the event
-    stop_ = nullptr;
-}
-
-bool PipeSend(const std::string& line, int timeoutMs) {
-    std::wstring name = PipeName();
-    ULONGLONG deadline = GetTickCount64() + (ULONGLONG)std::max(1, timeoutMs);
-    HANDLE h = INVALID_HANDLE_VALUE;
-    for (;;) {
-        h = CreateFileW(name.c_str(), GENERIC_READ | GENERIC_WRITE, 0, nullptr, OPEN_EXISTING,
-                        FILE_FLAG_OVERLAPPED | SECURITY_SQOS_PRESENT | SECURITY_IDENTIFICATION, nullptr);
-        if (h != INVALID_HANDLE_VALUE) break;
-        DWORD e = GetLastError();
-        ULONGLONG now = GetTickCount64();
-        if (e != ERROR_PIPE_BUSY || now >= deadline) return false;   // ERROR_FILE_NOT_FOUND: nobody listens
-        if (!WaitNamedPipeW(name.c_str(), (DWORD)(deadline - now))) return false;
-    }
-    HandleCloser hc(h);
-    DWORD mode = PIPE_READMODE_MESSAGE;
-    SetNamedPipeHandleState(h, &mode, nullptr, nullptr);
-    std::string msg = line;
-    if (msg.size() > kPipeBuf - 1) msg.resize(kPipeBuf - 1);
-    msg += "\n";
-    DWORD n = 0;
-    DWORD left = (DWORD)std::max<LONGLONG>(1, (LONGLONG)(deadline - std::min(deadline, GetTickCount64())));
-    if (!PipeIo(true, h, msg.data(), (DWORD)msg.size(), nullptr, std::max<DWORD>(left, 500), n) || n != msg.size()) return false;
-    char reply[64] = {};
-    DWORD got = 0, err = 0;
-    left = (DWORD)std::max<LONGLONG>(1, (LONGLONG)(deadline - std::min(deadline, GetTickCount64())));
-    if (!PipeIo(false, h, reply, sizeof reply - 1, nullptr, std::max<DWORD>(left, 500), got, &err) && err != ERROR_MORE_DATA) return false;
-    return got >= 2 && reply[0] == 'o' && reply[1] == 'k';
-}
-
-// ------------------------------------------------------------------------------------------------ the applier
-bool StartApplier(uint32_t gamePid, bool relaunch) {
-    fs::path exe = DesktopAppPath();
+bool DesktopAppLeftovers() {
     std::error_code ec;
-    if (exe.empty()) {
-        fs::path here = ModulePath((void*)&StartApplier).parent_path() / kExeName;
-        if (fs::is_regular_file(here, ec)) exe = here;
+    if (!OurReg(L"InstallDir").empty()) return true;
+    if (PointsAtAManager(U(RegRead(HKEY_CURRENT_USER, kNxmCommandKey, nullptr)))) return true;
+    fs::path def = KnownFolder(FOLDERID_LocalAppData) / L"Programs" / L"Dirt Town Mod Manager";
+    return fs::exists(def / kExeName, ec);
+}
+
+int RetireDesktopApp(std::vector<std::string>* log) {
+    auto say = [&](const std::string& s) { if (log) log->push_back(s); Log("retire desktop app: %s", s.c_str()); };
+    int left = 0;
+    std::error_code ec;
+    fs::path app = P(U(OurReg(L"InstallDir")));
+    if (app.empty()) app = KnownFolder(FOLDERID_LocalAppData) / L"Programs" / L"Dirt Town Mod Manager";
+
+    // nxm:// links: back to the program that had them before Foreman (or nobody)
+    std::string nxm = U(RegRead(HKEY_CURRENT_USER, kNxmCommandKey, nullptr));
+    if (PointsAtAManager(nxm)) {
+        std::string prev = U(OurReg(L"PrevNxm"));
+        bool ok;
+        if (prev.empty()) {
+            LONG r = RegDeleteTreeW(HKEY_CURRENT_USER, kNxmKey);
+            ok = r == ERROR_SUCCESS || r == ERROR_FILE_NOT_FOUND;
+        } else {
+            ok = RegWrite(HKEY_CURRENT_USER, kNxmCommandKey, nullptr, W(prev));
+            fs::path exe = CommandExe(prev);
+            if (ok && !exe.empty()) RegWrite(HKEY_CURRENT_USER, L"Software\\Classes\\nxm\\DefaultIcon", nullptr, L"\"" + exe.wstring() + L"\",0");
+        }
+        NotifyAssoc();
+        say(ok ? (prev.empty() ? "removed the nxm:// link handler" : "gave nxm:// links back to " + prev) : "could not change the nxm:// link handler");
+        if (!ok) left++;
     }
-    if (exe.empty()) return false;
-    std::wstring cmd = Quote(exe) + L" --apply " + std::to_wstring(gamePid) + (relaunch ? L" --relaunch" : L"");
-    std::wstring dir = exe.parent_path().wstring();
-    STARTUPINFOW si = {sizeof si};
-    PROCESS_INFORMATION pi = {};
-    // break away from the game's job (if it has one that allows it) so the applier outlives the game
-    BOOL ok = CreateProcessW(exe.c_str(), cmd.data(), nullptr, nullptr, FALSE, DETACHED_PROCESS | CREATE_BREAKAWAY_FROM_JOB,
-                             nullptr, dir.c_str(), &si, &pi);
-    if (!ok) {
-        std::wstring cmd2 = cmd;
-        ok = CreateProcessW(exe.c_str(), cmd2.data(), nullptr, nullptr, FALSE, DETACHED_PROCESS, nullptr, dir.c_str(), &si, &pi);
+
+    // the daily "Foreman Update" task
+    {
+        wchar_t sys[MAX_PATH];
+        UINT n = GetSystemDirectoryW(sys, MAX_PATH);
+        if (n && n < MAX_PATH) {
+            std::string out;
+            DWORD code = 1;
+            if (RunHidden(fs::path(sys) / L"schtasks.exe", L"/Delete /TN \"Foreman Update\" /F", out, code, nullptr) && code == 0)
+                say("removed the daily \"Foreman Update\" task");
+        }
     }
-    if (!ok) { Log("StartApplier: could not start %s (error %lu)", U(exe).c_str(), GetLastError()); return false; }
-    CloseHandle(pi.hThread);
-    CloseHandle(pi.hProcess);
-    return true;
+
+    // shortcuts (current and older names)
+    for (const wchar_t* name : {L"Foreman - Dirt Town Mod Manager.lnk", L"Dirt Town Mod Manager.lnk"})
+        for (const fs::path& dir : {KnownFolder(FOLDERID_Programs), KnownFolder(FOLDERID_Desktop)})
+            if (!dir.empty() && fs::remove(dir / name, ec)) say("removed the shortcut " + U(dir / name));
+
+    // the app's folder (only when it looks like ours) and its Apps & features entry
+    bool appGone = true;
+    if (fs::exists(app / kExeName, ec)) {
+        if (DesktopAppRunning(app)) { say("the desktop app is open: it is removed at a later game start"); appGone = false; left++; }
+        else {
+            for (auto& e : fs::directory_iterator(app, ec)) {
+                std::string n = Lower(U(e.path().filename()));
+                bool ours = n == "dirttownmodmanager.exe" || n == "finepoint_logo.png" || n == "readme.txt" || n == "license.txt" ||
+                            StartsWith(n, "uninstall ") || EndsWith(n, ".log") || EndsWith(n, ".pdb");
+                if (ours) { std::error_code e2; fs::remove(e.path(), e2); }
+            }
+            std::error_code e2;
+            fs::remove(app, e2);   // only when empty: anything else the player put there stays
+            appGone = !fs::exists(app / kExeName, e2);
+            say(appGone ? "removed the desktop app from " + U(app) : "could not remove " + U(app / kExeName));
+            if (!appGone) left++;
+        }
+    }
+    if (appGone) {
+        RegDeleteTreeW(HKEY_CURRENT_USER, L"Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\DirtTownModManager");
+        RegDeleteKeyW(HKEY_CURRENT_USER, L"Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\DirtTownModManager");
+        if (left == 0) {
+            RegDeleteTreeW(HKEY_CURRENT_USER, kOurKey);
+            RegDeleteKeyW(HKEY_CURRENT_USER, kOurKey);
+        }
+    }
+    return left;
 }
 
 }  // namespace dtmm

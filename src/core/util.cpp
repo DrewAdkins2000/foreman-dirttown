@@ -6,6 +6,7 @@
 #ifndef NOMINMAX
 #define NOMINMAX
 #endif
+#include "i18n.h"
 #include <windows.h>
 #include <bcrypt.h>
 #include <dpapi.h>
@@ -108,11 +109,11 @@ std::string FormatAgo(int64_t t) {
     if (t <= 0) return "-";
     int64_t d = NowUnix() - t;
     if (d < 0) d = 0;
-    if (d < 60) return "just now";
-    if (d < 3600) return Fmt("%lld min ago", (long long)(d / 60));
-    if (d < 86400) return Fmt("%lld h ago", (long long)(d / 3600));
-    if (d < 86400 * 2) return "yesterday";
-    if (d < 86400 * 30) return Fmt("%lld days ago", (long long)(d / 86400));
+    if (d < 60) return TR("just now");
+    if (d < 3600) return Fmt(TR("%lld min ago"), (long long)(d / 60));
+    if (d < 86400) return Fmt(TR("%lld h ago"), (long long)(d / 3600));
+    if (d < 86400 * 2) return TR("yesterday");
+    if (d < 86400 * 30) return Fmt(TRN("%lld day ago", "%lld days ago", d / 86400), (long long)(d / 86400));
     return FormatDate(t);
 }
 std::string FormatDate(int64_t t) {
@@ -356,13 +357,17 @@ bool RecycleTree(const fs::path& p) {
     return RemoveTree(p, nullptr);
 }
 fs::path AppDataDir() {
+    // Foreman lives in the game folder like any mod: its settings, log, downloads and caches sit in <game>\mods\.manager
+    fs::path dir = ExePath().parent_path() / L"mods" / L".manager";
+    std::error_code ec;
+    fs::create_directories(dir, ec);
+    return dir;
+}
+fs::path OldAppDataDir() {
     wchar_t* base = nullptr;
     fs::path dir;
     if (SUCCEEDED(SHGetKnownFolderPath(FOLDERID_LocalAppData, 0, nullptr, &base))) dir = fs::path(base) / L"DirtTownModManager";
     if (base) CoTaskMemFree(base);
-    if (dir.empty()) dir = fs::temp_directory_path() / L"DirtTownModManager";
-    std::error_code ec;
-    fs::create_directories(dir, ec);
     return dir;
 }
 fs::path ExePath() {

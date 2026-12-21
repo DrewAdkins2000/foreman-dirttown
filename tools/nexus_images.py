@@ -134,20 +134,6 @@ def captioned(src, out, title, sub, width=1920):
     im.save(os.path.join(GAL, out), optimize=True)
 
 
-def installer(src, out, title, sub):
-    """A small window shot centred on paper, at 1920x1080 under the caption."""
-    shot = Image.open(src).convert("RGB")
-    s = min(1.5, 900 / shot.height)
-    shot = shot.resize((round(shot.width * s), round(shot.height * s)), Image.LANCZOS)
-    bg = paper(1920, 1080).convert("RGBA")
-    sh, pad = shadow(framed(shot, 2), 20, (10, 14), 110)
-    bg.alpha_composite(sh, ((1920 - shot.width) // 2 - pad, (1080 - shot.height) // 2 - pad))
-    tmp = os.path.join(OUT, "_tmp.png")
-    bg.convert("RGB").save(tmp)
-    captioned(tmp, out, title, sub)
-    os.remove(tmp)
-
-
 GALLERY = [
     ("ingame_menu.png", "01_in_game_main_menu.png", "Right on the main menu",
      "Foreman opens docked on the left of Dirt Town's main menu. In a site, press Ctrl+M."),
@@ -174,8 +160,6 @@ def main():
     thumbnail()
     for src, out, t, s in GALLERY:
         captioned(os.path.join(RAW, src), out, t, s)
-    installer(os.path.join(ROOT, "tests", "setup_test", "screenshot_welcome.png"), "10_installer.png",
-              "One installer sets it all up", "Foreman, its mod loader and the desktop app. Your installed mods keep working.")
     print("done:", sorted(os.listdir(GAL)))
 
 

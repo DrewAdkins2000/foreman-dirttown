@@ -1,5 +1,5 @@
-// The manager: everything the UI shows and does, run on worker threads. One instance per process (the game's
-// code mod or the desktop app). The UI reads state through the accessors (copies, taken under the lock).
+// The manager: everything the UI shows and does, run on worker threads. One instance, in the game's code mod
+// (mods\mod_manager). The UI reads state through the accessors (copies, taken under the lock).
 #pragma once
 #include <atomic>
 #include <condition_variable>
@@ -20,8 +20,6 @@
 
 namespace dtmm {
 
-enum class Host { Game, Desktop, Applier };
-
 enum class AutoUpdate { Off = 0, Notify = 1, Install = 2 };
 
 struct Settings {
@@ -32,19 +30,17 @@ struct Settings {
     bool confirmUninstall = true;
     bool notifyInGame = true;         // toasts in the game for updates and finished installs
     bool autoRequirements = true;     // installing a mod installs the mods it needs
-    std::string gameDirOverride;
     std::string ssoAppSlug;           // only when registered with Nexus Mods
     int browseSort = 0;
     bool compactList = false;
-    float uiScale = 1.0f;
     bool shareUsage = true;           // anonymous usage statistics to finepointinteractive.com (opt-out)
     std::string installId;            // random, made on first run; not linked to the player
     std::vector<int> dismissedMessages; // messages the player closed
     std::vector<int> shownMessages;     // messages already announced with a note
     bool updateForeman = true;          // download Foreman's own updates from finepointinteractive.com and install them
-    std::string foremanUpdateLaunched;  // the version whose update was handed to the installer (not twice)
     std::string knownGameBuild;         // the game build the player last confirmed (the update guard compares with it)
     bool guardEnabled = true;           // after a game update, show how the mods do on the new build
+    std::string language = "auto";      // "auto" (Windows' display language) or a language file's code ("de", "pt-BR")
 };
 
 // A share code: someone's mod setup, as the Finepoint site keeps it (Nexus ids, files, versions; settings if shared)
@@ -78,12 +74,12 @@ struct GuardState {
     int64_t fetchedAt = 0;
 };
 
-// Foreman's own update (from finepointinteractive.com/projects/dirttown/foreman/latest.json)
+// Foreman's own update (from finepointinteractive.com/projects/dirttown/foreman/mod/latest.json)
 struct SelfUpdate {
-    std::string state = "idle";       // idle, checking, current, downloading, ready, waiting (for the game to close), failed
+    std::string state = "idle";       // idle, checking, current, downloading, installed (takes over at the next start), failed
     std::string version, notes, error;
     int64_t checkedAt = 0;
-    std::filesystem::path setup;      // the new ForemanSetup.exe, unpacked next to its "Foreman files"
+    std::filesystem::path package;    // the new version, unpacked (version.dll and mods\ like the game folder)
 };
 
 enum class JobState { Queued, Resolving, WaitingForBrowser, Downloading, Extracting, Installing, Done, Failed, Cancelled };
@@ -141,11 +137,8 @@ struct ImageEntry {
 class Manager {
 public:
     static Manager& Get();
-    void Start(Host host, const fs::path& gameDirHint);   // starts the workers, scans, checks updates
+    void Start(const fs::path& gameDir);             // the game's folder; starts the workers, scans, checks updates
     void Stop();
-    Host GetHost() const { return host_; }
-    bool InGame() const { return host_ == Host::Game; }
-    bool IsPrimary() const { return primary_; }
 
     // ---- state
     ModLibrary& Library() { return lib_; }
@@ -154,7 +147,7 @@ public:
     nexus::Account GetAccount() const;
     std::string ApiKey() const;
     bool HasApiKey() const;
-    bool GameRunning() const;
+    bool GameRunning() const { return true; }        // the manager runs inside the game: mods' DLLs are in use
     std::string GameDirError() const;
     BrowseState Browse() const;
     DetailState Detail(int modId);                   // starts loading when unknown
@@ -185,7 +178,6 @@ public:
     // what a mod needs on Nexus (its list, and what its description says it needs); loader requirements excluded
     std::vector<std::pair<int, std::string>> Requirements(int modId);
     int InstallLocalFile(const fs::path& archive);
-    void HandleNxm(const std::string& url);
     void CancelJob(int id);
     void RetryJob(int id);
     void ClearFinishedJobs();
@@ -205,16 +197,9 @@ public:
 
     // ---- the game
     void RepairLoader();
-    void RestartGame();                              // applies pending changes and starts the game again
+    void QuitGame();                                 // closes the game; pending changes go in at its next start
     SelfUpdate ForemanUpdate() const;
     void CheckForemanUpdate();                       // now (also every 6 hours on its own)
-    // The scheduled task's run (DirtTownModManager.exe --background-update), with no window and no Start(): check
-    // finepointinteractive.com, download and check a new version, and hand it to its installer, which installs once
-    // the game and Foreman's window are closed. Nothing when "update Foreman" is off. 0 ok, 1 failed.
-    int BackgroundForemanUpdate();
-    bool InstallForemanUpdate(bool quitApp);         // hand the ready update to the installer; quitApp: the desktop app closes for it
-    bool QuitRequested() const { return quitRequested_.load(); }
-    void LaunchGame();
 
     // ---- notes for the player
     void Notify(int level, const std::string& text);
@@ -271,7 +256,7 @@ private:
     void bump() { gen_++; }
     void periodic();
     void checkIn();
-    std::string gameState_ = "desktop";
+    std::string gameState_ = "menu";
     std::vector<Message> messages_;
     std::vector<int> seenToAck_;
     std::vector<std::pair<std::string, std::string>> eventQueue_;   // kind, detail (+ time below)
@@ -287,7 +272,6 @@ private:
     bool rewaitForBrowser(int id, const std::filesystem::path& copy, const std::string& why);
     bool chooseFile(int modId, int wantFileId, nexus::ModFile& out, std::string& err, std::string& modName);
 
-    Host host_ = Host::Desktop;
     ModLibrary lib_;
     mutable std::mutex mu_;
     Settings settings_;
@@ -307,7 +291,6 @@ private:
     std::atomic<bool> checking_{false};
     std::atomic<bool> checkQueued_{false}, manualCheck_{false}, manualSelfCheck_{false};
     std::string lastCheckResult_;
-    std::atomic<bool> gameRunning_{false};
     std::atomic<int64_t> gen_{1};
 
     std::mutex imgMu_;
@@ -321,13 +304,12 @@ private:
     std::vector<std::thread> threads_;
     std::thread ticker_;
     std::atomic<bool> stop_{false};
-    PipeServer pipe_;
     bool started_ = false;
-    bool primary_ = false;
     SelfUpdate self_;
     int64_t lastSelfCheck_ = 0, startedAt_ = 0;
-    std::atomic<bool> quitRequested_{false};
     void checkForemanUpdate();
+    bool InstallForemanUpdate();                     // puts the downloaded version in place for the next game start
+    void retireDesktopApp();
     PackState pack_;
     GuardState guard_;
     int64_t lastGuardCheck_ = 0;

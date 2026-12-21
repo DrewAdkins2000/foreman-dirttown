@@ -17,9 +17,9 @@ int wmain(int argc, wchar_t** argv) {
     if (argc < 2) return 2;
     Manager& M = Manager::Get();
     M.UpdateSettings([](Settings& s) { s.knownGameBuild = "aaaaaaaaaaaa"; s.guardEnabled = true; s.shareUsage = false; s.autoUpdate = AutoUpdate::Off; });
-    M.Start(Host::Desktop, argv[1]);
+    M.Start(argv[1]);
     WaitFor([&] { return !M.Library().Mods().empty(); }, 20);
-    printf("primary %d, mods %zu, build on disk '%s'\n", M.IsPrimary(), M.Library().Mods().size(), M.GameBuildOnDisk().c_str());
+    printf("mods %zu, build on disk '%s'\n", M.Library().Mods().size(), M.GameBuildOnDisk().c_str());
 
     // 1. make a code with settings, read it back: everything is "have"
     M.CreatePack(true, "Showcase");

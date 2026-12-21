@@ -9,7 +9,6 @@
 #include "imgui_internal.h"
 
 #include "../core/manager.h"
-#include "../core/overlay_link.h"
 #include "../core/util.h"
 #include "../ui/manager_ui.h"
 
@@ -49,27 +48,10 @@ fs::path GameDir() {
     return exe.parent_path();
 }
 
-void StartOverlay() {
-    // the companion that shows the manager over the game where the loader's frame event does not run
-    fs::path exe = DesktopAppPath();
-    std::error_code ec;
-    if (exe.empty() || !fs::is_regular_file(exe, ec)) { Log("overlay: the desktop app is not installed"); return; }
-    std::wstring cmd = L"\"" + exe.wstring() + L"\" --overlay " + std::to_wstring(GetCurrentProcessId());
-    STARTUPINFOW si{sizeof si};
-    PROCESS_INFORMATION pi{};
-    if (CreateProcessW(exe.c_str(), cmd.data(), nullptr, nullptr, FALSE, DETACHED_PROCESS | CREATE_NEW_PROCESS_GROUP, nullptr,
-                       exe.parent_path().c_str(), &si, &pi)) {
-        CloseHandle(pi.hThread);
-        CloseHandle(pi.hProcess);
-        Log("overlay companion started");
-    } else Log("overlay: could not start %s (error %lu)", U(exe).c_str(), GetLastError());
-}
-
 DWORD WINAPI StartThread(void*) {
     LogInit("game");
-    Manager::Get().Start(Host::Game, GameDir());
+    Manager::Get().Start(GameDir());
     g_started = true;
-    StartOverlay();
     return 0;
 }
 
@@ -111,7 +93,6 @@ void DrawFrame(void* ctx, void* alloc, void* freeFn, void* user, void* fr, void*
     static bool allocSet = false;
     if (!allocSet) { ImGui::SetAllocatorFunctions((ImGuiMemAllocFunc)alloc, (ImGuiMemFreeFunc)freeFn, user); allocSet = true; }
     ImGui::SetCurrentContext((ImGuiContext*)ctx);
-    link::Heartbeat();
     if (!g_started) return;
 
     ui::UiFonts fonts;
@@ -121,7 +102,6 @@ void DrawFrame(void* ctx, void* alloc, void* freeFn, void* user, void* fr, void*
     fonts.mono = (ImFont*)fmono;
     fonts.scale = scale > 0 ? scale : 1.0f;
     ui::UiHost host;
-    host.inGame = true;
     host.openKey = g_keyName;
     host.onClose = [] { g_open = false; };
     host.pickArchive = [] { return PickFile(false); };
@@ -143,7 +123,6 @@ void DrawFrame(void* ctx, void* alloc, void* freeFn, void* user, void* fr, void*
             else if (ml && !fmapi) ml->FreeMouse(kMod, 0);
             g_mouseFreed = false;
         }
-        link::SetInGameOpen(!g_menuHidden.load());
         const ImGuiStyle& st = ImGui::GetStyle();
         float u = st.FontSizeBase > 1 ? st.FontSizeBase / 21.0f : io.DisplaySize.y / 1080.0f;
         if (!g_menuHidden.load()) {
@@ -180,7 +159,6 @@ void DrawFrame(void* ctx, void* alloc, void* freeFn, void* user, void* fr, void*
     bool hasSpawner = fmapi && fmapi->version >= 2 && fmapi->SpawnerState;
     if (g_spawnerKey && hasSpawner) g_spawnerOpen = !g_spawnerOpen.load();
     bool open = g_open.load(), spawner = hasSpawner && g_spawnerOpen.load();
-    link::SetInGameOpen(open);
     bool freeMouse = open || spawner;
     if (freeMouse != g_mouseFreed) {
         if (fmapi && fmapi->version >= 2 && fmapi->FreeMouse) fmapi->FreeMouse(kMod, freeMouse ? 1 : 0);
@@ -331,7 +309,7 @@ extern "C" BOOL WINAPI DllMain(HINSTANCE h, DWORD why, LPVOID reserved) {
             ml = MLBind();
             if (!ml) return TRUE;                              // no loader: stay out of the way
             if (!ml->Subscribe(kMod, ML_FRAME, (void*)&OnFrame))
-                ml->Log(kMod, "the frame event is not available on this game build: the overlay takes over");
+                ml->Log(kMod, "the frame event is not available on this game build: the manager's window can't open (use Foreman, version.dll, as the loader)");
             ml->Log(kMod, "Foreman - Dirt Town Mod Manager %s loaded (Dirt Town Mod Loader %s)", kVersion, ml->loader_version ? ml->loader_version : "?");
         }
         HANDLE t = CreateThread(nullptr, 0, StartThread, nullptr, 0, nullptr);
