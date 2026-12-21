@@ -1,5 +1,5 @@
-// The mod manager's window, drawn with Dear ImGui: in the game (the loader's frame event, the game's context and
-// fonts) and in the desktop app (our own context). Same code, same paper look.
+// The mod manager's window, drawn with Dear ImGui in the game (the loader's frame event, the game's context and
+// fonts), in the game's paper look.
 #pragma once
 #include <functional>
 #include <string>
@@ -14,18 +14,15 @@ struct UiFonts {
     ImFont* bold = nullptr;
     ImFont* black = nullptr;
     ImFont* mono = nullptr;
-    float scale = 1.0f;          // 1 at 1080 lines (in game: the paper's scale; desktop: the DPI scale x the UI scale)
+    float scale = 1.0f;          // 1 at 1080 lines (the paper's scale)
 };
 
 struct UiHost {
-    bool inGame = false;
-    bool fullWindow = false;     // desktop: fill the OS window
-    bool closeButton = false;    // with fullWindow: still show X (the overlay over the game)
     bool docked = false;         // in a fixed place (the game's main menu): dockX/Y/W/H, not movable
     float dockX = 0, dockY = 0, dockW = 0, dockH = 0;
-    std::string openKey;         // in game: the key that opens/closes the manager ("F8")
+    std::string openKey;         // the key that opens/closes the manager ("F8")
     std::function<void()> onClose;
-    std::function<std::string()> pickArchive;   // a file dialog (desktop and game); "" = cancelled
+    std::function<std::string()> pickArchive;   // a file dialog over the game; "" = cancelled
     std::function<std::string()> pickFolder;
     std::string logoPath;        // the Finepoint Interactive logo for the footer (a PNG next to Foreman)
 };

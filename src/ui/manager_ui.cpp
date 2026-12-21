@@ -281,7 +281,6 @@ struct UiState {
     char apiKey[160] = {};
     char profileName[64] = {};
     char linkId[32] = {};
-    char gameDir[512] = {};
     int installedFilter = 0;        // 0 all, 1 updates, 2 problems, 3 off
     bool shareOpen = false, useOpen = false, guardOpen = false;   // the share-code and update-guard windows
     char packCode[24] = {}, packTitle[64] = {};
@@ -370,9 +369,8 @@ void DrawHeader() {
     }
     // right side: account, close
     float right = ImGui::GetWindowContentRegionMax().x;
-    float closeW = (!H->fullWindow || H->closeButton) ? 34 * K() : 0;
-    bool showClose = closeW > 0;
-    if (showClose) {
+    float closeW = 34 * K();
+    {
         ImGui::SameLine(right - closeW);
         if (Btn("X##close", Normal, ImVec2(closeW, closeW * 0.85f))) { if (H->onClose) H->onClose(); }
         Tooltip(H->openKey.empty() ? "Close" : "Close (" + H->openKey + ")");
@@ -481,22 +479,16 @@ void DrawFooter() {
     Font f(FR(), 14.0f);
     if (NeedsRestart()) {
         auto pend = M.Library().Pending();
-        std::string t = H->inGame ? "Changes are ready: they take effect when the game restarts." : "Dirt Town is running: changes take effect when it restarts.";
-        if (!pend.empty()) t += Fmt(" (%zu wait for the game to close.)", pend.size());
+        std::string t = "Changes are ready: they take effect when the game restarts.";
+        if (!pend.empty()) t += Fmt(" (%zu go in at the next start.)", pend.size());
         Colored(kRed, t.c_str());
         float credit = FooterCredit(ImGui::GetWindowContentRegionMax().x);
-        ImGui::SameLine(ImGui::GetWindowContentRegionMax().x - credit - 190 * K());
-        if (Btn("RESTART GAME NOW", Primary, ImVec2(170 * K(), 0))) M.RestartGame();
-        Tooltip("Closes Dirt Town, applies the changes, and starts it again through Steam.");
+        ImGui::SameLine(ImGui::GetWindowContentRegionMax().x - credit - 150 * K());
+        if (Btn("QUIT GAME", Primary, ImVec2(130 * K(), 0))) M.QuitGame();
+        Tooltip("Closes Dirt Town. Start it again from Steam: Foreman puts the changes in before any mod loads.");
     } else {
-        std::string t = H->inGame ? "Installs and updates load at the next game start. Settings changes apply at once."
-                                  : (M.GameRunning() ? "Dirt Town is running." : "Dirt Town is not running.");
-        Colored(kMuted, t.c_str());
-        float credit = FooterCredit(ImGui::GetWindowContentRegionMax().x);
-        if (!H->inGame) {
-            ImGui::SameLine(ImGui::GetWindowContentRegionMax().x - credit - 170 * K());
-            if (Btn(M.GameRunning() ? "GAME RUNNING" : "PLAY DIRT TOWN", M.GameRunning() ? Normal : Primary, ImVec2(150 * K(), 0), !M.GameRunning())) M.LaunchGame();
-        }
+        Colored(kMuted, "Installs and updates load at the next game start. Settings changes apply at once.");
+        FooterCredit(ImGui::GetWindowContentRegionMax().x);
     }
 }
 
@@ -1708,11 +1700,11 @@ void DrawLoader() {
             ? "Another loader is in Foreman's place. USE FOREMAN puts Foreman back and keeps that loader running alongside it, so your mods keep working as they do now."
             : "The loader is missing from the game folder (deleted, or removed by a Steam file check).");
         if (spare) { if (Btn(li.installed ? "USE FOREMAN" : "REPAIR FOREMAN", Primary)) M.RepairLoader(); }
-        else Colored(kRed, "Foreman's spare copy is missing: run Foreman's installer again.");
+        else ColoredWrapped(kRed, "Foreman's spare copy is missing: extract the Foreman download into the game folder again.");
         ImGui::SameLine();
     } else if (spare) {
         if (Btn("REPAIR")) M.RepairLoader();
-        Tooltip("Puts Foreman's spare copy (mods\\foreman\\version.dll.spare) in place again. Close the game first.");
+        Tooltip("Puts Foreman's spare copy (mods\\foreman\\version.dll.spare) in place again. It takes over at the next game start.");
         ImGui::SameLine();
     }
     if (Btn("OPEN THE LOG")) OpenFile(M.Library().LoaderLog());
@@ -1819,7 +1811,7 @@ void DrawSettings() {
         Colored(kMuted, ("Last check: " + (M.CheckingUpdates() ? std::string("checking now...") : M.LastUpdateCheck() ? FormatAgo(M.LastUpdateCheck()) + ". " + M.LastCheckResult() : std::string("not yet"))).c_str());
         ImGui::SameLine();
         if (Btn("CHECK NOW")) M.CheckForUpdates(true);
-        ColoredWrapped(kMuted, "An update of a mod whose code is running is put in place when the game closes; its settings file is kept.");
+        ColoredWrapped(kMuted, "An update of a mod whose code is running is put in place at the next game start; its settings file is kept.");
     }
 
     section("FOREMAN ITSELF");
@@ -1827,25 +1819,22 @@ void DrawSettings() {
         Font f(FR(), 15.0f);
         bool b = s.updateForeman;
         if (ImGui::Checkbox("Keep Foreman up to date", &b)) M.UpdateSettings([&](Settings& x) { x.updateForeman = b; });
-        Tooltip("New versions come from finepointinteractive.com, are checked against their published checksum, and install by themselves once the game and this window are closed. A daily Windows task (\"Foreman Update\") also checks when Foreman is not open. Your settings and mods stay.");
+        Tooltip("New versions come from finepointinteractive.com and are checked against their published checksum. Foreman puts them in place while you play and they take over at the next game start. Your settings and mods stay.");
         SelfUpdate u = M.ForemanUpdate();
         std::string line;
         ImU32 c = kMuted;
         if (u.state == "checking") line = "Checking for a new version...";
         else if (u.state == "current") line = "Foreman " + std::string(kVersion) + " is the latest version (checked " + FormatAgo(u.checkedAt) + ").";
         else if (u.state == "downloading") line = "Downloading Foreman " + u.version + "...";
-        else if (u.state == "ready") { line = "Foreman " + u.version + " is ready: it installs by itself when you close this window."; c = kGreen; }
-        else if (u.state == "waiting") { line = "Foreman " + u.version + " installs when the game and this window are closed."; c = kGreen; }
+        else if (u.state == "installed") { line = "Foreman " + u.version + " is installed: it takes over the next time you start the game."; c = kGreen; }
         else if (u.state == "failed") { line = "Could not update Foreman: " + u.error + (u.checkedAt ? " (checked " + FormatAgo(u.checkedAt) + ")" : ""); c = kRed; }
         else line = "Foreman " + std::string(kVersion) + ". Not checked for a new version yet.";
         ColoredWrapped(c, line);
-        if (!u.notes.empty() && (u.state == "ready" || u.state == "waiting")) ColoredWrapped(kMuted, u.notes);
-        if (u.state == "ready" && !H->inGame) {
-            if (Btn("INSTALL NOW", Primary)) M.InstallForemanUpdate(true);
-            Tooltip("Closes this window, installs the new version and opens it again.");
-            ImGui::SameLine();
-        }
-        if (u.state != "checking" && u.state != "downloading" && Btn("CHECK FOR A NEW VERSION")) M.CheckForemanUpdate();
+        if (!u.notes.empty() && u.state == "installed") ColoredWrapped(kMuted, u.notes);
+        if (u.state == "installed") {
+            if (Btn("QUIT GAME")) M.QuitGame();
+            Tooltip("Closes Dirt Town. Start it again from Steam to use the new Foreman.");
+        } else if (u.state != "checking" && u.state != "downloading" && Btn("CHECK FOR A NEW VERSION")) M.CheckForemanUpdate();
     }
 
     section("GENERAL");
@@ -1865,13 +1854,7 @@ void DrawSettings() {
         Tooltip("Reads the mod's requirements on Nexus, and the lines of its description that say which mods it needs.");
         b = s.notifyInGame;
         if (ImGui::Checkbox("Notes in the game about updates and installs", &b)) M.UpdateSettings([&](Settings& x) { x.notifyInGame = b; });
-        if (!H->inGame) {
-            float sc = s.uiScale;
-            ImGui::SetNextItemWidth(200 * k);
-            if (ImGui::SliderFloat("Text size", &sc, 0.75f, 1.6f, "%.2fx")) M.UpdateSettings([&](Settings& x) { x.uiScale = sc; });
-        } else {
-            ColoredWrapped(kMuted, "The key that opens this window (" + H->openKey + ") is in mod_configs\\mod_manager.ini, or Installed > Foreman > Settings.");
-        }
+        ColoredWrapped(kMuted, "The key that opens this window (" + H->openKey + ") is in mod_configs\\mod_manager.ini, or Installed > Foreman > Settings.");
     }
 
     section("GAME FOLDER");
@@ -1880,36 +1863,9 @@ void DrawSettings() {
         std::string dir = U(M.Library().GameDir());
         Colored(dir.empty() ? kRed : kInk, dir.empty() ? "Not found" : dir.c_str());
         if (!M.GameDirError().empty()) ColoredWrapped(kRed, M.GameDirError());
-        if (!H->inGame) {
-            if (!S.gameDir[0] && !dir.empty()) strncpy_s(S.gameDir, dir.c_str(), _TRUNCATE);
-            ImGui::SetNextItemWidth(420 * k);
-            ImGui::InputText("##gd", S.gameDir, sizeof S.gameDir);
-            ImGui::SameLine();
-            if (H->pickFolder && Btn("BROWSE...")) { std::string p = H->pickFolder(); if (!p.empty()) strncpy_s(S.gameDir, p.c_str(), _TRUNCATE); }
-            ImGui::SameLine();
-            if (Btn("USE THIS FOLDER")) { std::string g = S.gameDir; M.UpdateSettings([&](Settings& x) { x.gameDirOverride = g; }); }
-        }
         if (Btn("OPEN GAME FOLDER")) OpenFolder(M.Library().GameDir());
         ImGui::SameLine();
         if (Btn("OPEN MOD SETTINGS FOLDER")) OpenFolder(M.Library().ConfigsDir());
-    }
-
-    section("THE \"MOD MANAGER DOWNLOAD\" BUTTON ON NEXUS");
-    {
-        Font f(FR(), 15.0f);
-        std::string cmd = NxmHandlerCommand();
-        bool ours = IContains(cmd, "DirtTownModManager.exe");
-        ColoredWrapped(ours ? kGreen : kAmber, ours ? "The \"Mod Manager Download\" buttons on nexusmods.com/dirttown send their downloads here."
-                                                    : (cmd.empty() ? "No program takes \"Mod Manager Download\" links yet."
-                                                                   : "Another program takes \"Mod Manager Download\" links: " + cmd));
-        fs::path app = DesktopAppPath();
-        if (!ours && !app.empty()) {
-            if (Btn("SEND THEM TO FOREMAN")) {
-                std::string prev;
-                if (RegisterNxmHandler(app, &prev)) { if (!prev.empty()) RegSet("PrevNxm", prev); M.Notify(1, "Nexus' Mod Manager Download buttons now come to Foreman."); }
-                else M.Notify(3, "Could not register the link handler.");
-            }
-        }
     }
 
     section("ABOUT");
@@ -2003,11 +1959,6 @@ bool DrawManager(const UiFonts& fonts, const UiHost& host) {
         size = ImVec2(host.dockW, host.dockH);
         ImGui::SetNextWindowPos(pos);
         ImGui::SetNextWindowSize(size);
-    } else if (host.fullWindow) {
-        pos = ImVec2(0, 0);
-        size = io.DisplaySize;
-        ImGui::SetNextWindowPos(pos);
-        ImGui::SetNextWindowSize(size);
     } else {
         size = ImVec2(std::min(1240 * k, io.DisplaySize.x * 0.94f), std::min(800 * k, io.DisplaySize.y * 0.9f));
         ImGui::SetNextWindowPos(ImVec2(io.DisplaySize.x * 0.5f, io.DisplaySize.y * 0.5f), ImGuiCond_Appearing, ImVec2(0.5f, 0.5f));
@@ -2017,8 +1968,7 @@ bool DrawManager(const UiFonts& fonts, const UiHost& host) {
     PushPaperStyle();
     ImGuiWindowFlags fl = ImGuiWindowFlags_NoTitleBar | ImGuiWindowFlags_NoCollapse | ImGuiWindowFlags_NoSavedSettings |
                           ImGuiWindowFlags_NoDocking | ImGuiWindowFlags_NoScrollbar | ImGuiWindowFlags_NoScrollWithMouse;
-    if (host.fullWindow || host.docked) fl |= ImGuiWindowFlags_NoMove | ImGuiWindowFlags_NoResize;
-    if (host.fullWindow) fl |= ImGuiWindowFlags_NoBringToFrontOnFocus;
+    if (host.docked) fl |= ImGuiWindowFlags_NoMove | ImGuiWindowFlags_NoResize;
     bool open = true;
     if (ImGui::Begin("##dtmm_manager", nullptr, fl)) {
         pos = ImGui::GetWindowPos();
@@ -2039,7 +1989,7 @@ bool DrawManager(const UiFonts& fonts, const UiHost& host) {
         }
         ImGui::EndChild();
         DrawFooter();
-        if ((!host.fullWindow || host.closeButton) && ImGui::IsKeyPressed(ImGuiKey_Escape) && !ImGui::IsAnyItemActive() && !ImGui::IsPopupOpen(nullptr, ImGuiPopupFlags_AnyPopupId)) open = false;
+        if (ImGui::IsKeyPressed(ImGuiKey_Escape) && !ImGui::IsAnyItemActive() && !ImGui::IsPopupOpen(nullptr, ImGuiPopupFlags_AnyPopupId)) open = false;
     }
     ImGui::End();
     DrawToasts(pos, size);

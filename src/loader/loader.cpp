@@ -7,7 +7,7 @@
 #include "fm_internal.h"
 
 #include "../core/modlib.h"
-#include "../core/overlay_link.h"
+#include "../core/keys.h"
 #include "../core/util.h"
 
 #include <windows.h>
@@ -185,7 +185,7 @@ bool KeyDown(const std::string& combo) {
     if (!GameWindowInFront()) return false;
     std::string c = dtmm::Trim(combo);
     if (c.empty() || Lower(c) == "none") return false;
-    return dtmm::link::ComboDown(c);
+    return dtmm::keys::ComboDown(c);
 }
 bool KeyPressedEdge(const std::string& mod, const std::string& name) {
     static std::map<std::string, bool> was;
@@ -496,28 +496,36 @@ std::vector<fs::path> Profiles() {
     return out;
 }
 
-// The game's own On/Off switches Foreman made while the game ran (mods\.manager\pending.json, op "game_mod"): the
-// game wrote its settings back from memory since, so they go in again now, before it reads them.
-static void ApplyGameModSwitches() {
+// What the manager could not do while the game ran (mods\.manager\pending.json): updates of mods whose DLLs were
+// loaded, removals, renames, and the game's own On/Off switches (the game wrote its settings back from memory when it
+// closed, so they go in again now, before it reads them). This runs first, before any mod or chained loader loads.
+// Files the manager moved aside to replace them while they were in use (mods\.manager\trash) are deleted.
+static void ApplyPendingChanges() {
     State& s = S();
+    dtmm::EmptyTrash(s.gameDir);
     fs::path f = s.modsDir / L".manager" / L"pending.json";
     std::string text;
-    if (!dtmm::ReadFileText(f, text) || text.find("game_mod") == std::string::npos) return;
+    if (!dtmm::ReadFileText(f, text)) return;
     dtmm::Json j = dtmm::Json::parse(text);
-    dtmm::Json left = dtmm::Json::array();
-    int done = 0;
-    for (auto& o : j["ops"].items()) {
-        if (o["op"].str() != "game_mod") { left.push(o); continue; }
-        std::string err;
-        if (dtmm::WriteModOff(dtmm::P(o["note"].str()), o["from"].str(), o["to"].str() == "on", &err)) {
-            done++;
-            Log("game mod %s: switched %s on the game's Mods page", o["from"].str().c_str(), o["to"].str().c_str());
-        } else { left.push(o); Log("game mod %s: could not switch it (%s)", o["from"].str().c_str(), err.c_str()); }
-    }
-    if (!done) return;
+    std::vector<dtmm::PendingOp> ops;
+    for (auto& o : j["ops"].items()) ops.push_back({o["op"].str(), o["from"].str(), o["to"].str(), o["note"].str()});
+    if (ops.empty()) return;
+    size_t before = ops.size();
+    std::vector<std::string> log;
+    dtmm::ApplyPendingOps(s.gameDir, ops, &log);
+    for (auto& l : log) Log("pending change: %s", l.c_str());
+    if (ops.size() == before) return;
     std::error_code ec;
-    if (left.size() == 0) fs::remove(f, ec);
-    else { dtmm::Json out = dtmm::Json::object(); out.at("ops") = left; dtmm::WriteFileAtomic(f, out.dump(true)); }
+    if (ops.empty()) { fs::remove(f, ec); return; }
+    dtmm::Json left = dtmm::Json::array();
+    for (auto& o : ops) {
+        dtmm::Json x = dtmm::Json::object();
+        x.set("op", o.op); x.set("from", o.from); x.set("to", o.to); x.set("note", o.note);
+        left.push(x);
+    }
+    dtmm::Json out = dtmm::Json::object();
+    out.at("ops") = left;
+    dtmm::WriteFileAtomic(f, out.dump(true));
 }
 
 static void CopyIntoProfiles() {
@@ -768,6 +776,7 @@ static void Start() {
         g_settingRows["foreman"] = self.settings;
         WriteIni(self);
     }
+    ApplyPendingChanges();
     LoadChain();
     ScanMods();
     InitApis();
@@ -777,7 +786,6 @@ static void Start() {
         HookReader();
         SetupSpawner();          // before the code mods, so a mod's hook on the same call chains onto Foreman's
         SetupMouse();
-        ApplyGameModSwitches();
         CopyIntoProfiles();
         LoadCodeMods();
     } else {

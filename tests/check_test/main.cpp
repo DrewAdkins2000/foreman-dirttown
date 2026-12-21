@@ -12,7 +12,7 @@ template <class F> static bool WaitFor(F f, int seconds) {
 int wmain(int argc, wchar_t** argv) {
     if (argc < 2) return 2;
     Manager& M = Manager::Get();
-    M.Start(Host::Desktop, argv[1]);
+    M.Start(argv[1]);
     WaitFor([&] { return !M.Library().Mods().empty(); }, 20);
     WaitFor([&] { return !M.CheckingUpdates(); }, 60);   // a start-up check, if any
     int64_t since = 0;

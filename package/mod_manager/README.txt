@@ -1,6 +1,7 @@
-﻿FOREMAN - DIRT TOWN MOD MANAGER 2.0.3
+﻿FOREMAN - DIRT TOWN MOD MANAGER 3.0.0
 
-Browse, install, update and switch Dirt Town mods from Nexus Mods, in the game or from the desktop.
+Browse, install, update and switch Dirt Town mods from Nexus Mods, inside the game. Foreman is a mod: there is
+no installer and no desktop program.
 
 IN THE GAME
   On the main menu Foreman sits open on the left. In a site, Ctrl+M opens it ("open mod manager" in
@@ -11,10 +12,11 @@ IN THE GAME
     share files, link it to its Nexus page, uninstall it (to the Recycle Bin). Profiles remember sets of mods.
   * Downloads: progress, cancel, retry.
   * Mod Loader: Foreman's loader, its notices and foreman.log.
-  * Settings: updates, requirements, text size, the game folder, privacy.
+  * Settings: updates, requirements, the game folder, privacy.
 
-  New mods and updates load at the next game start: the "RESTART GAME NOW" button closes the game, finishes
-  what had to wait (a mod whose code is running cannot be replaced while it runs) and starts it again.
+  New mods and updates load at the next game start. A mod whose code is running cannot be replaced while it runs:
+  Foreman puts it in place at the next start, before any mod loads. QUIT GAME closes the game; start it again
+  from Steam.
 
 THE SPAWNER (F10 IN A SITE)
   Puts any machine, attachment or trailer beside you with the game's own delivery: it is yours and saved, like
@@ -36,8 +38,8 @@ THE MOD LOADER
   own authors on Nexus Mods). The manager installs it and keeps it up to date; it is the manager's engine too.
 
 PRIVACY
-  Foreman shares anonymous usage statistics with Finepoint Interactive (it is switched on at install; switch it off
-  in the installer, or any time in Foreman: Settings > Privacy). Every minute while Foreman runs it sends: a random
+  Foreman shares anonymous usage statistics with Finepoint Interactive (on unless you switch it off, any time in
+  Foreman: Settings > Privacy). Every minute while Foreman runs it sends: a random
   install number made on your computer (not linked to you or your accounts), the Foreman and game versions and Steam
   branch, whether the game is on the main menu or in a site, which mods are switched on, when mods are installed,
   updated or removed, and whether Foreman's loader found its way around the game at its last start (so a game update
@@ -47,8 +49,13 @@ PRIVACY
 
 FILES
   mods\mod_manager\        this mod (dt_modmanager.dll)
-  mods\.manager\           the manager's records: Nexus links, profiles, backups, changes waiting for the game
-  %LOCALAPPDATA%\DirtTownModManager\   settings, downloads, the picture cache, manager.log
+  mods\.manager\           the manager's records: Nexus links, profiles, backups, changes waiting for the next
+                           start, settings, downloads, the picture cache, manager.log
+
+FOREMAN ITSELF
+  Settings > Foreman itself checks finepointinteractive.com for a new Foreman and puts it in place while you play;
+  it takes over at the next game start.
 
 UNINSTALL
-  Windows Settings > Apps > Foreman - Dirt Town Mod Manager. Your mods stay.
+  Close the game and delete version.dll, mods\foreman, mods\mod_manager and mods\.manager from the game folder.
+  Your other mods stay.

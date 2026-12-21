@@ -9,8 +9,8 @@ foreach ($mod in 'autopilot','cat335f','cedar_creek','heavyworks','trainer') { C
 foreach ($mod in 'd6xe','heavy_haul','kenworth_w900','ht75_water_tank','pelle_335f','paving_native') { if (Test-Path "$B\mods\$mod") { Copy-Item "$B\mods\$mod" "$M\$mod" -Recurse -ErrorAction SilentlyContinue } }
 Copy-Item "$B\mods\machine_intelligence" "$M\_machine_intelligence" -Recurse -ErrorAction SilentlyContinue
 Copy-Item "$B\from_2026-12-11_evening\mod_configs\*" "$S\mod_configs\" -ErrorAction SilentlyContinue; Copy-Item "$B\mod_configs\*" "$S\mod_configs\" -ErrorAction SilentlyContinue
-Copy-Item "$root\build\payload\game\version.dll" "$S\version.dll"; New-Item -ItemType Directory "$M\foreman", "$M\mod_manager" -Force | Out-Null
-Copy-Item "$root\build\payload\game\mods\foreman\*" "$M\foreman\"; Copy-Item "$root\build\payload\game\mods\mod_manager\*" "$M\mod_manager\"
+Copy-Item "$root\build\payload\version.dll" "$S\version.dll"; New-Item -ItemType Directory "$M\foreman", "$M\mod_manager" -Force | Out-Null
+Copy-Item "$root\build\payload\mods\foreman\*" "$M\foreman\"; Copy-Item "$root\build\payload\mods\mod_manager\*" "$M\mod_manager\"
 Copy-Item "$root\showcase\foreman.log" "$M\foreman.log"
 $now = [int][double]::Parse((Get-Date -UFormat %s)); $old = $now - 9*86400
 function L($id, $fid, $v, $fn, $mn, $at, $fd) { [ordered]@{ modId = $id; fileId = $fid; version = $v; fileName = $fn; modName = $mn; installedAt = $at; fileDate = $fd; autoUpdate = $true } }

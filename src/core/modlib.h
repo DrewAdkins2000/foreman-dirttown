@@ -125,7 +125,7 @@ struct GameMod {
     fs::path path;
     uint64_t sizeBytes = 0;
     bool on = true;                           // not in the game's [[mod_off]] list (or a switch waiting says so)
-    bool switchWaits = false;                 // a switch waits for the game to close
+    bool switchWaits = false;                 // a switch waits for the next game start
     std::vector<std::string> needIds;         // [[requires]] ids
     std::vector<std::string> missing;         // of those, the ones no mod that is on gives
     std::string status;                       // from the game's log: "loaded", "not loaded: ...", "switched off"
@@ -142,9 +142,10 @@ struct GameFeatures {
     bool needs = false;       // [[requires]] in mod.toml
 };
 
-// A change that has to wait until the game is closed (its DLLs are locked while it runs).
+// A change that has to wait for the next game start (a mod's DLLs are locked while the game runs). Foreman's loader
+// applies them at the start, before any mod loads.
 struct PendingOp {
-    std::string op;               // "rename" (from -> to), "delete" (from), "replace" (from staged -> to)
+    std::string op;               // "rename" (from -> to), "delete" (from), "replace" (from staged -> to), "game_mod"
     std::string from, to;         // paths relative to <game> (UTF-8)
     std::string note;
 };
@@ -155,8 +156,8 @@ struct InstallResult {
     std::vector<std::string> folders;      // the mods' folders it installed or updated
     std::vector<std::string> messages;
     bool loaderUpdated = false;
-    bool needsRestart = false;             // something waits for the game to close, or the game runs
-    bool pending = false;                  // some of it is queued until the game closes
+    bool needsRestart = false;             // it takes effect at the next game start
+    bool pending = false;                  // some of it is queued for the next game start
 };
 
 class ModLibrary {
@@ -218,8 +219,12 @@ public:
     // ---- loader
     fs::path LoaderLog() const;       // mods\foreman.log (Foreman), else mods\modloader.log
     fs::path LoaderSpare() const { return game_ / L"mods" / L"foreman" / L"version.dll.spare"; }
-    // Puts the loader's spare copy (mods\mod_loader\loader\version.dll) back next to dirttown.exe.
-    bool RepairLoader(bool gameRunning, std::string* msg);
+    // Puts Foreman's spare copy (mods\foreman\version.dll.spare) back next to dirttown.exe; another loader there keeps
+    // running alongside Foreman. Works while the game runs (the loaded DLL is moved aside); takes over at the next start.
+    bool RepairLoader(std::string* msg);
+    // Puts a Foreman download (version.dll, mods\foreman, mods\mod_manager, laid out like the game folder) in place,
+    // while the game runs. The new version takes over at the next game start.
+    bool InstallForeman(const fs::path& root, std::string* msg);
 
 private:
     mutable std::mutex mu_;
@@ -246,6 +251,14 @@ private:
     std::string rel(const fs::path& p) const;
     fs::path abs(const std::string& r) const;
 };
+
+// Pending changes without a ModLibrary (Foreman's loader runs them at the game's start, before any mod loads).
+// ops: in, all of them; out, the ones that are left. Returns how many are left.
+int ApplyPendingOps(const fs::path& game, std::vector<PendingOp>& ops, std::vector<std::string>* log);
+// Copies src over dst; when dst is a loaded DLL it is renamed into trashDir first (Windows allows that).
+bool ReplaceInUse(const fs::path& src, const fs::path& dst, const fs::path& trashDir, std::string* err);
+// Deletes what ReplaceInUse moved aside (<game>\mods\.manager\trash), at the game's start.
+void EmptyTrash(const fs::path& game);
 
 // Parses the top-level keys of a mod.toml (enough for the manager) and counts its [[tables]].
 struct TomlInfo {

@@ -356,13 +356,17 @@ bool RecycleTree(const fs::path& p) {
     return RemoveTree(p, nullptr);
 }
 fs::path AppDataDir() {
+    // Foreman lives in the game folder like any mod: its settings, log, downloads and caches sit in <game>\mods\.manager
+    fs::path dir = ExePath().parent_path() / L"mods" / L".manager";
+    std::error_code ec;
+    fs::create_directories(dir, ec);
+    return dir;
+}
+fs::path OldAppDataDir() {
     wchar_t* base = nullptr;
     fs::path dir;
     if (SUCCEEDED(SHGetKnownFolderPath(FOLDERID_LocalAppData, 0, nullptr, &base))) dir = fs::path(base) / L"DirtTownModManager";
     if (base) CoTaskMemFree(base);
-    if (dir.empty()) dir = fs::temp_directory_path() / L"DirtTownModManager";
-    std::error_code ec;
-    fs::create_directories(dir, ec);
     return dir;
 }
 fs::path ExePath() {

@@ -143,13 +143,8 @@ static void TestNexus() {
 }
 
 static void TestPlatform(const fs::path& work) {
-    printf("== FindGame\n");
-    GameInstall g = FindGame();
-    printf("  dir='%s' branch='%s' build='%s' isGameDir=%d\n", U(g.dir).c_str(), g.branch.c_str(), g.steamBuildId.c_str(), IsGameDir(g.dir));
-    CHECK(IsGameDir(g.dir) && !g.branch.empty() && !g.steamBuildId.empty());
+    printf("== IsGameDir\n");
     CHECK(!IsGameDir(work));
-    printf("  game process pid: %u\n", FindGameProcess());
-    CHECK(!AskGameToClose(0));
 
     printf("== IsArchiveName\n");
     CHECK(IsArchiveName("a.ZIP") && IsArchiveName("x.7z") && IsArchiveName("y.Rar") && IsArchiveName("z.tar.gz") &&
@@ -213,60 +208,8 @@ static void TestPlatform(const fs::path& work) {
         CoUninitialize();
     }).join();
 
-    printf("== nxm handler (read only)\n");
-    printf("  command: '%s' isUs(test exe)=%d\n", NxmHandlerCommand().c_str(), NxmHandlerIsUs(ExePath()));
-
-    printf("== RegGet/RegSet\n");
-    const char* name = "CoreTestThrowaway";
-    CHECK(RegSet(name, "héllo wörld"));
-    printf("  read back: '%s'\n", RegGet(name).c_str());
-    CHECK(RegGet(name) == "héllo wörld");
-    RegDeleteKeyValueW(HKEY_CURRENT_USER, L"Software\\DirtTownModManager", L"CoreTestThrowaway");
-    CHECK(RegGet(name).empty());
-    printf("  InstallDir='%s' GameDir='%s' DesktopAppPath='%s'\n", RegGet("InstallDir").c_str(), RegGet("GameDir").c_str(), U(DesktopAppPath()).c_str());
-
-    printf("== Pipe\n");
-    CHECK(!PipeSend("show", 300));   // nobody listens
-    std::atomic<int> count{0};
-    std::string last;
-    PipeServer s;
-    CHECK(s.Start([&](const std::string& line) { last = line; count++; }));
-    PipeServer s2;
-    CHECK(!s2.Start([](const std::string&) {}));
-    for (int i = 0; i < 5; i++) CHECK(PipeSend(Fmt("nxm nxm://dirttown/mods/87/files/%d?key=x", i)));
-    std::string big(100000, 'x');
-    CHECK(PipeSend("show\r\n" + big));
-    for (int i = 0; i < 50 && count < 6; i++) Sleep(20);
-    printf("  messages=%d last='%s'\n", count.load(), last.c_str());
-    CHECK(count == 6 && last == "show");
-    // concurrent senders
-    std::atomic<int> okCount{0};
-    std::vector<std::thread> ts;
-    for (int i = 0; i < 8; i++) ts.emplace_back([&] { if (PipeSend("show", 3000)) okCount++; });
-    for (auto& t : ts) t.join();
-    for (int i = 0; i < 50 && count < 14; i++) Sleep(20);
-    printf("  concurrent ok=%d messages=%d\n", okCount.load(), count.load());
-    CHECK(okCount == 8 && count == 14);
-    s.Stop();
-    CHECK(!PipeSend("show", 300));
-    CHECK(s.Start([&](const std::string&) { count++; }));   // can start again after Stop
-    CHECK(PipeSend("show"));
-    s.Stop();
-    // Stop from inside the handler
-    PipeServer* self = new PipeServer;
-    std::atomic<bool> stopped{false};
-    CHECK(self->Start([&](const std::string&) { self->Stop(); stopped = true; }));
-    CHECK(PipeSend("show"));
-    for (int i = 0; i < 50 && !stopped; i++) Sleep(20);
-    Sleep(100);
-    CHECK(stopped && !PipeSend("show", 300));
-    delete self;
-
-    printf("== StartApplier\n");
-    if (DesktopAppPath().empty() && !fs::exists(ExePath().parent_path() / L"DirtTownModManager.exe")) {
-        CHECK(!StartApplier(1234, false));
-        printf("  no desktop app installed: false as expected\n");
-    } else printf("  skipped (a desktop app exists; would launch it)\n");
+    printf("== Foreman 2.x desktop app leftovers (read only)\n");
+    printf("  leftovers=%d\n", DesktopAppLeftovers());
 }
 
 int main(int argc, char** argv) {
